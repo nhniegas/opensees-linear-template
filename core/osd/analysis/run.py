@@ -9,7 +9,7 @@ import numpy as np
 from osd.analysis.engine import Engine, Modes
 from osd.analysis.piers import Cut, cuts, pier_forces
 from osd.loads.gravity import PatternLoads
-from osd.loads.lateral import (Seismic, SeismicForces, Spectrum, Wind, cqc, cqc_matrix, nscp_spectrum,
+from osd.loads.lateral import (Seismic, SeismicForces, Wind, cqc, cqc_matrix, nscp_spectrum,
                                seismic_floor_forces, static_forces, wind_steps)
 from osd.model.building import G, Building
 from osd.model.mesh import Mesh, build_mesh
