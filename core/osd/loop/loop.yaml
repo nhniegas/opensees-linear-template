@@ -1,0 +1,52 @@
+# How `osd loop` resizes the members. Lengths in mm.
+# The loop works on a copy: the result is a proposal, and `osd accept-sizes` writes it to sizes.yaml.
+# Bars, covers and the design rules are in design.yaml; concrete and bar grades never change.
+
+# Sizes to try, by family: [from, to, step]. Past the last one a size grows by `increment`
+# up to the largest size below. A family without a range keeps to the sizes it has, plus the increments.
+ranges:
+  G:   {width: [300, 600, 100], depth: [500, 1000, 100]}   # girders (frame into columns)
+  B:   {width: [200, 400, 100], depth: [400, 800, 100]}    # beams on other beams
+  FTB: {width: [300, 400, 50],  depth: [500, 600, 50]}     # tie beams at the lowest level
+  CR:  {size: [400, 1000, 100]}                            # rectangular columns, each side
+  C:   {diameter: [600, 900, 100]}                         # round columns
+
+increment: 50
+beam_max_width: 800
+beam_max_depth: 1200
+beam_min_ratio: 0.40        # beam width / depth (0.3 is the least of NSCP 418.6.2.1)
+column_max: 1200
+column_max_ratio: 2.0       # long side / short side
+
+downsize_ratio: 0.70        # a member with every ratio below this goes one size smaller
+
+# One size along a beam line, for members held alike, when
+share_line_sizes: true
+span_similarity: 0.30       # their lengths differ by at most this
+line_max_bend: 15           # they bend by at most this many degrees
+line_demand_share: 0.75     # each carries at least this share of the governing moment and shear
+
+max_rounds: 5               # beams, columns, final check
+max_inner: 10               # beam iterations in a round
+max_inner_columns: 10       # column iterations in a round
+
+resize_for_drift: true      # grow the columns and girders of a story over its drift limit
+
+# Walls: design them in the loop and thicken a leg by 50 mm when it needs it.
+design_walls: false
+wall_max_thickness: 400
+walls:
+  ordinary: []              # walls designed as ordinary (411); the others are special (418.10)
+  fc: 28
+  fy: 414
+  bar_v: 16
+  bar_h: 12
+  cover: 40
+  module: 50                # boundary element length rounded up to this
+  decides: displacement     # boundary elements: displacement (418.10.6.2) or stress (418.10.6.3)
+
+# After the sizes settle: irregularity, Ax and rho on the final sizes. When they change the
+# forces, the members are checked again, at most this many times. An irregularity by itself never
+# resizes a member: it is reported.
+irregularity_rounds: 3
+redundancy_system: C1       # NSCP Table 208-11A: C1 = special moment frame of concrete
