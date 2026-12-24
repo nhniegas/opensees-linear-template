@@ -15,6 +15,8 @@ import openseespy.opensees as ops
 
 from osd.model.mesh import Mesh
 
+FEW_MASSES = 40           # up to this many modes in all, they are solved exactly from the flexibility
+
 
 @dataclass
 class Floor:
@@ -272,10 +274,16 @@ class Engine:
         loose = [(n, d) for n in range(len(self.xyz)) if self.node_mass[n] > 0 and n not in set(on.tolist())
                  for d in (0, 1) if not self.fixed[n, d]]
         limit = 3 * len(self.floors) + len(loose)
-        if count >= limit - 1:
+        found = None
+        if limit > FEW_MASSES and count <= limit // 2:       # ARPACK stops when most of the modes are asked for
+            try:
+                found = np.array(ops.eigen("-genBandArpack", count))
+            except ops.OpenSeesError:
+                pass
+        if found is None or len(found) < count:
             values, shapes = self._modes_by_flexibility(min(count, limit), loose)
         else:
-            values = np.array(ops.eigen("-genBandArpack", count))
+            values = found
             shapes = np.array([[ops.nodeEigenvector(n + 1, k + 1) for n in range(len(self.last))]
                                for k in range(count)])
         m = np.zeros((len(self.last), 3))                    # X, Y mass and rotational inertia

@@ -251,7 +251,8 @@ def ratio_scene(b, ratios: dict, marks: int = 12) -> Scene:
         return f"{s.name}<br>{s.group}<br>{r.value:.2f} ({r.check})" + ("<br>FAILS: " + r.reason[:160] if r.failed else "")
 
     bad = [n for n, r in ratios.items() if r.failed or r.value > 1.0]
-    scene = Scene("Design ratios, demand over capacity", f"{len(ratios):,} members designed, " + (
+    scene = Scene("Design ratios", "Beams: use of the section's limits, not of its bars. Columns: demand over capacity. "
+                  f"{len(ratios):,} members designed, " + (
         f"{len(bad)} over 1.00 or failing a check" if bad else "all pass"), levels=_levels(b))
     for k, (_, colour, label) in enumerate([*style.BANDS, (None, style.NOT_DESIGNED, "not designed")]):
         if groups[k]:

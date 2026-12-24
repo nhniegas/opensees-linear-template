@@ -144,7 +144,7 @@ def ratio_plan(b, ratios: dict, story: str, path):
     beams, columns, low, high = _floor(b, story)
     own = {f.name: ratios.get(f.name) for f in beams + columns}
     bad = [n for n, r in own.items() if r and (r.failed or r.value > 1)]
-    subtitle = f"Demand over capacity of the beams of {story} and the columns below it. " + (
+    subtitle = f"Beams of {story}: use of the section's limits, not of its bars. Columns below: demand over capacity. " + (
         f"{len(bad)} of {len(own)} fail (F)" if bad else "All pass")
     fig, ax, low, high = _sheet(low, high, [f.length for f in beams], f"Design ratios, {story}", subtitle, 2.6)
     _outline(ax, b, story)

@@ -1,0 +1,41 @@
+# Working in this folder (Claude Code; Antigravity reads AGENTS.md, which points here)
+
+This is either the **master template** (it has `tools/` and `benchmarks/`) or a **job** (it has `job/job.lock`).
+
+## In a job
+
+1. Read `job/brief.md`, then the yaml files in `job/`. Write decisions and HOLD items in the brief.
+2. Write the building in `job/model.py`. Every size goes through `sizes`. Coordinates in mm, forces in N, pressures in N/mm2.
+   Section names tell the loop their size: `CR_600X600_C04_G60`, `C_700_C04_G60` (round), `G_300X500_...` (girder),
+   `B_...` (secondary beam), `FTB_...` (tie beam).
+3. `osd check`, then `osd analyze`. Settle every FAIL and read every WARN before designing.
+4. `osd design`. Read `output/results/irregularity.txt`: the types listed "for the engineer to judge" are the engineer's.
+5. `osd loop` proposes sizes. Show the engineer the change log; run `osd accept-sizes` only on their word.
+6. `osd view`, `osd report`, `osd draw --checkprint`. The submittal is refused while a check
+   fails without a HOLD in `job/holds.yaml`; write one only on the engineer's word.
+
+Rules:
+
+- NSCP 2015 governs. Read a clause before citing it. Cite as "NSCP 418.6.2.1 (ACI 18.6.2.1)".
+- Site values, system, R, sizes and details are the engineer's decisions: ask, or mark HOLD. Never invent one.
+- Report failures and differences as they are. Never tune a value to make something pass or match.
+- Change only `job/`. `core/` belongs to the template: a fix goes to the master, then `osd update --apply`.
+- `osd etabs` starts its own ETABS and closes it. Never touch one the user has open.
+
+## In the master
+
+- `core/sdt` is a copy: never edit it. Fix sdt, then `osd sync-sdt --copy`.
+- After a change: `pytest`, and `python benchmarks/compare_reference.py t34` (and `wall1`) when it can move results.
+- Raise `VERSION` when jobs should take the change; they are told, and update by command.
+- The repository is public: no client names, models, company templates or personal paths. Client benchmarks stay in
+  `benchmarks/private/`, which git ignores.
+- OpenSeesPy holds one model per process. Work that builds several models at once uses separate processes.
+
+| Folder | Holds |
+|---|---|
+| `core/osd/model`, `loads`, `analysis` | the building, its loads, the OpenSees run |
+| `core/osd/results` | story results, drift, and the tables sdt reads as if from ETABS |
+| `core/osd/design`, `irregularity`, `loop` | design with the sdt rules |
+| `core/osd/viz`, `report`, `drawings`, `batch` | output |
+| `core/osd/etabs` | the verification model and the comparison |
+| `core/osd/job.py`, `jobs.py`, `cli.py` | a job, its updates, the commands |

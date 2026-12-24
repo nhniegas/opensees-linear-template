@@ -69,7 +69,7 @@ def member_report(ours: pd.DataFrame, ref: pd.DataFrame, show: int = 12, print=p
         rows.append(g.reset_index())
     r = pd.concat(rows)
     print(r.pivot_table(index="case", columns="force", values="pct", aggfunc="max")[FORCES].round(2).to_string())
-    print("share of member forces within 3 %:", round(100 * (r["pct"] <= 3).mean(), 2), "%")
+    print(f"share of member forces within 3 %: {100 * (r['pct'] <= 3).mean():.2f} %")
     print(r[r["pct"] > 3].sort_values("pct", ascending=False).head(show).round(2).to_string())
     return r
 
@@ -90,7 +90,7 @@ def pier_report(a, d, print=print) -> None:
         g = m.assign(d=(m[f] - m[f + "_o"]).abs(), a=m[f].abs()).groupby(["case", "step", "Pier"])[["d", "a"]].max()
         g = g[g["a"] > 0.05 * g.groupby(level=["case", "step"])["a"].transform("max")]
         out[f] = (100 * g["d"] / g["a"]).groupby(level="case").max()
-    print("largest pier difference, %\n", pd.DataFrame(out).round(2).to_string())
+    print("largest pier difference, %\n" + pd.DataFrame(out).round(2).to_string())
     q = m[(m.case.isin(["SELFWEIGHT", "EQXPE", "EQYPE"]))]
     print(q[["case", "Story", "Pier", "Location", "P", "P_o", "V2", "V2_o", "M3", "M3_o"]].round(0).to_string())
 

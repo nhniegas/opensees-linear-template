@@ -131,7 +131,7 @@ def auto_scale(analysis, moved: np.ndarray) -> float:
 # ---- design ratios ----
 @dataclass
 class Ratio:
-    value: float                 # the largest demand over capacity, or nan
+    value: float                 # columns: demand over capacity; beams: use of the section's limits; or nan
     check: str                   # which one it is
     failed: bool
     reason: str = ""

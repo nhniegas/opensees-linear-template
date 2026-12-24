@@ -246,10 +246,12 @@ def _draw(job, run, kind: str) -> int:
     from osd.drawings import draw as make
     from osd.job import open_items
     project, options = job.project(), job.yaml("drawings.yaml")
+    unconfirmed = job.unconfirmed()       # listed on the check print; printed as HOLD on a submittal
     options["project"] = options.get("project") or project.get("title", "")
     try:
-        done = make(run.analysis.building, run.design, options, job.output / "drawings" / kind, kind, open_items(run),
-                    [*job.holds(), *job.unconfirmed()], log=say)
+        done = make(run.analysis.building, run.design, options, job.output / "drawings" / kind, kind,
+                    [*open_items(run), *(f"{h['covers']}: {h['reason']}" for h in unconfirmed)],
+                    [*job.holds(), *unconfirmed], log=say)
     except SubmittalRefused as refused:
         say(f"[FAIL] Submittal refused: {refused}")
         say("Settle these, or record a HOLD in job\\holds.yaml on the engineer's word")

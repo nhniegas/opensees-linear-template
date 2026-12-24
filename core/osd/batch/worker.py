@@ -71,7 +71,7 @@ def summary(analysis, design=None) -> dict:
             values = {n: r.value for n, r in own.items() if np.isfinite(r.value)}
             if values:
                 worst = max(values, key=values.get)
-                row[f"Largest {k} D/C"] = round(values[worst], 3)
+                row["Largest beam section use" if k == "beam" else f"Largest {k} D/C"] = round(values[worst], 3)
                 row[f"Worst {k}"] = f"{worst} ({own[worst].check})"
             row[f"{k.capitalize()}s failing"] = sum(r.failed for r in own.values())
             row[f"{k.capitalize()}s"] = len(own)

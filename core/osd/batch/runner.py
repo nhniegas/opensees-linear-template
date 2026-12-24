@@ -225,7 +225,7 @@ def write_comparison(outcomes: list[Outcome], folder) -> list[Path]:
                 cell.alignment = Alignment(horizontal="right")
                 v = cell.value
                 over = isinstance(v, (int, float)) and ((what.endswith("failing") and v > 0) or (
-                    what.endswith(("/ limit", "D/C")) and v > 1))
+                    what.endswith(("/ limit", "D/C", "section use")) and v > 1))
                 if over or v == "FAILED":
                     cell.fill = red
     return [book, csv]

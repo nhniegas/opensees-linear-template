@@ -1,7 +1,7 @@
 """Checks of the model before and after the analysis: (state, text) with state OK, WARN or FAIL."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 
 import numpy as np
 
@@ -12,6 +12,27 @@ from osd.model.mesh import build_mesh, near_misses
 MODAL_MASS = 0.90                       # NSCP 208.5.3.5.2
 
 
+def _column_lines(b: Building) -> list[tuple[str, str]]:
+    """sdt knows a column line by the end of the name (2F-C1A and 3F-C1A are both C1A). Names it cannot read so make
+    each story a column of its own in the design and the schedule."""
+    from osd import paths  # noqa: F401 - puts the sdt copy on the path
+    from design.concrete.columns.tables import _common_column_mark
+
+    lines, marks = defaultdict(set), defaultdict(set)
+    for f in b.frames.values():
+        if f.kind == "column":
+            place, mark = (round(f.i[0]), round(f.i[1])), _common_column_mark(f.name)
+            lines[place].add(mark)
+            marks[mark].add(place)
+    out = [("WARN", f"column mark {m} is used at {len(p)} places: name the columns <story>-C<number><letter>")
+           for m, p in sorted(marks.items()) if len(p) > 1]
+    many = [sorted(m)[0] for m in lines.values() if len(m) > 1]
+    if many:
+        out.append(("WARN", f"{len(many)} column lines have a different mark at each story ({many[0]} ...): sdt reads "
+                            "2F-C1A as line C1A, but not 2F-CA1"))
+    return out
+
+
 def check_model(b: Building) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     mesh = build_mesh(b)
@@ -19,6 +40,7 @@ def check_model(b: Building) -> list[tuple[str, str]]:
     out += [("WARN", w) for w in loads.warnings]
     for gap, beam, other in near_misses(b):
         out.append(("WARN", f"beam {beam} stops {gap} mm from {other}: they are not connected"))
+    out += _column_lines(b)
     used = Counter(n for e in mesh.elements for n in (e.ni, e.nj))
     walls = {int(n) for grid in mesh.wall_grid.values() for row in grid for n in row}
     held = set(mesh.supports)

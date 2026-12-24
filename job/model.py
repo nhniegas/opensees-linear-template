@@ -34,7 +34,7 @@ def build(sizes: dict[str, str]) -> Building:
     for story, tag in (("2F", "2"), ("3F", "3"), ("RD", "R")):
         for x in "ABC":
             for y in "123":
-                name = f"{tag}-C{x}{y}"
+                name = f"{tag}-C{y}{x}"        # 2-C1A: sdt reads the column line from the end, digits first
                 b.column(name, (x, y), story, size(name, "CR_600X600_C04_G60"))
         for y in "123":
             for x1, x2 in ("AB", "BC"):

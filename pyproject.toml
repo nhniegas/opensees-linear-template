@@ -34,6 +34,10 @@ version = { file = "VERSION" }
 where = ["core"]
 include = ["osd*"]
 
+[tool.setuptools.package-data]
+"osd.drawings" = ["*.yaml"]
+"osd.loop" = ["*.yaml"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

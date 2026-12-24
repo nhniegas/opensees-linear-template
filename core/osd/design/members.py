@@ -42,6 +42,7 @@ class MemberDesign:
     columns: pd.DataFrame | None = None
     column_groups: list = field(default_factory=list)
     joints: pd.DataFrame | None = None
+    options: DesignOptions | None = None
     slabs: object = None                               # osd.design.panels: SlabDesign and WallDesign
     wall_design: object = None
     slab_marks: list = field(default_factory=list)     # the same, as the drawings take them
@@ -112,7 +113,7 @@ def design_columns(tables: dict, beams: pd.DataFrame, options: DesignOptions, pr
 
 def design_members(analysis, options: DesignOptions, progress=None) -> MemberDesign:
     tables, notes = extract(connect(analysis, options), options)
-    out = MemberDesign(tables, notes)
+    out = MemberDesign(tables, notes, options=options)
     out.beams = design_beams(tables, options, progress)
     out.columns, out.column_groups, out.joints = design_columns(tables, out.beams, options, progress)
     return out
