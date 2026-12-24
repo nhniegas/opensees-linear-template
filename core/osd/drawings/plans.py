@@ -106,6 +106,7 @@ def write_plan(b, floor, grids, box, path: Path, scale: float, dimensions: bool 
     _slab_lines(doc, msp, b, floor, scale)
     _plain_lines(msp)
     openings = [s.outline for s in b.slabs.values() if s.story == floor.story and s.opening]
+    openings += [h for s in b.slabs.values() if s.story == floor.story for h in s.holes if not _covered(b, s, h)]
     _clear_slab_marks(msp, floor, openings, scale)
     _wall_marks(msp, floor, walls or {}, 2.5 * scale)
     _clear_names(msp, floor, set((walls or {}).values()))
@@ -146,21 +147,32 @@ def _slab_lines(doc, msp, b, floor, scale: float) -> None:
         return
     covered = union_all([LineString([(f.x1, f.y1), (f.x2, f.y2)]).buffer(max(f.width, 100.0) / 2 + 1.0)
                          for f in floor.beams] or [LineString()])
-    whole = union_all([Polygon(s.outline).buffer(0) for s in slabs if not s.opening])
+    whole = union_all([Polygon(s.outline).buffer(0).difference(union_all([Polygon(h).buffer(0) for h in s.holes]))
+                       for s in slabs if not s.opening])
     edges = whole.boundary.difference(covered)
     for line in getattr(edges, "geoms", [edges]):
         if line.length > 300.0:
             msp.add_lwpolyline(list(line.coords), dxfattribs={"layer": ecc.layer("concrete")})
-    for s in slabs:
-        if s.opening:
-            x0, y0, x1, y1 = Polygon(s.outline).bounds
-            style = {"layer": ecc.layer("symbol_lines")}
-            msp.add_lwpolyline(s.outline, close=True, dxfattribs=style)
-            if len(s.outline) == 4:
-                for k in (0, 1):
-                    msp.add_line(s.outline[k], s.outline[k + 2], dxfattribs=style)
-            else:
-                msp.add_line((x0, y0), (x1, y1), dxfattribs=style)
+    outlines = [s.outline for s in slabs if s.opening] + [h for s in slabs for h in s.holes if not _covered(b, s, h)]
+    for outline in outlines:
+        x0, y0, x1, y1 = Polygon(outline).bounds
+        style = {"layer": ecc.layer("symbol_lines")}
+        msp.add_lwpolyline(outline, close=True, dxfattribs=style)
+        if len(outline) == 4:
+            for k in (0, 1):
+                msp.add_line(outline[k], outline[k + 2], dxfattribs=style)
+        else:
+            msp.add_line((x0, y0), (x1, y1), dxfattribs=style)
+
+
+def _covered(b, slab, hole) -> bool:
+    """Another slab of the floor fills this hole: it is no opening."""
+    from shapely import Polygon, union_all
+
+    others = union_all([Polygon(s.outline).buffer(1.0) for s in b.slabs.values()
+                        if s.story == slab.story and not s.opening and s is not slab])
+    shape = Polygon(hole).buffer(0)
+    return shape.intersection(others).area > 0.99 * shape.area
 
 
 def _plain_lines(msp) -> None:

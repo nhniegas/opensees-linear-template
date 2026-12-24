@@ -89,15 +89,11 @@ def slab_areas(building) -> dict[str, float]:
     """Net plan area of each slab, mm2, openings of its level taken out."""
     from shapely import Polygon, union_all
 
-    holes = defaultdict(list)
-    for s in building.slabs.values():
-        if s.opening:
-            holes[s.story].append(Polygon(s.outline).buffer(0))
     out = {}
     for s in building.slabs.values():
         if not s.opening:
-            shape = Polygon(s.outline).buffer(0)
-            out[s.name] = (shape.difference(union_all(holes[s.story])) if holes[s.story] else shape).area
+            holes = union_all([Polygon(h).buffer(0) for h in building.cut_outs(s)])
+            out[s.name] = Polygon(s.outline).buffer(0).difference(holes).area
     return out
 
 
@@ -237,8 +233,8 @@ def equilibrium(analysis) -> pd.DataFrame:
         got = c.R[:, :3].sum(axis=0)
         if c.name in analysis.building.patterns and c.floor_forces is None:
             down = np.sum(loads.lumped.get(c.name, 0.0)) + np.sum(loads.weights.get(c.name, 0.0))
-            put = np.array([0.0, 0.0, -float(down)]) + (loads.direct[c.name][:, :3].sum(axis=0)
-                                                        if c.name in loads.direct else 0.0)
+            put = loads.nodal[c.name][:, :3].sum(axis=0)
+            put[2] = -float(down) + (loads.direct[c.name][:, 2].sum() if c.name in loads.direct else 0.0)
         else:
             put = np.array([*c.floor_forces[:, :2].sum(axis=0), 0.0])
             force = analysis.statics.get(c.name)
@@ -257,7 +253,8 @@ def slab_load_check(analysis) -> pd.DataFrame:
     b, areas = analysis.building, slab_areas(analysis.building)
     want, got = defaultdict(float), defaultdict(float)
     for name, area in areas.items():
-        carried = sum((t1 + t2) / 2 * (e - a) for _, a, e, t1, t2 in analysis.loads.strips.get(name, ()))
+        carried = sum((t1 + t2) / 2 * (e - a) for s, a, e, t1, t2 in analysis.loads.strips.get(name, ())
+                      if isinstance(s, str))
         for pattern, q in b.slabs[name].loads.items():
             want[pattern] += q * area / 1e3
             got[pattern] += q * carried / 1e3

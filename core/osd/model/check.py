@@ -1,11 +1,14 @@
 """Checks of the model before and after the analysis: (state, text) with state OK, WARN or FAIL."""
 from __future__ import annotations
 
+import copy
 from collections import Counter, defaultdict
 
 import numpy as np
+import shapely
 
 from osd.loads.gravity import PatternLoads
+from osd.loads.panels import slab_strips
 from osd.model.building import Building
 from osd.model.mesh import build_mesh, near_misses
 
@@ -15,8 +18,9 @@ MODAL_MASS = 0.90                       # NSCP 208.5.3.5.2
 def _column_lines(b: Building) -> list[tuple[str, str]]:
     """sdt knows a column line by the end of the name (2F-C1A and 3F-C1A are both C1A). Names it cannot read so make
     each story a column of its own in the design and the schedule."""
-    from osd import paths  # noqa: F401 - puts the sdt copy on the path
     from design.concrete.columns.tables import _common_column_mark
+
+    from osd import paths  # noqa: F401 - puts the sdt copy on the path
 
     lines, marks = defaultdict(set), defaultdict(set)
     for f in b.frames.values():
@@ -33,6 +37,46 @@ def _column_lines(b: Building) -> list[tuple[str, str]]:
     return out
 
 
+def _stacked_slabs(b: Building) -> list[tuple[str, str]]:
+    """Slabs of one floor over each other. Here both weigh and both loads act; ETABS keeps one of them
+    there, and the weight and the loads of the other are lost without a message."""
+    out, floors = [], defaultdict(list)
+    for s in b.slabs.values():
+        if not s.opening:
+            shape = shapely.Polygon(s.outline).buffer(0)
+            for hole in s.holes:                       # an opening of the floor cuts both slabs: no matter here
+                shape = shape.difference(shapely.Polygon(hole).buffer(0))
+            floors[s.story].append((s.name, shape))
+    for story, shapes in floors.items():
+        tree = shapely.STRtree([x for _, x in shapes])
+        for i, (name, shape) in enumerate(shapes):
+            for k in sorted(int(k) for k in tree.query(shape) if k > i):
+                area = shape.intersection(shapes[k][1]).area / 1e6
+                if area > 0.1:
+                    out.append(("WARN", f"slabs {name} and {shapes[k][0]} overlap at {story} over {area:.1f} m2: the weight "
+                                        "and the loads of both act here, ETABS keeps those of one"))
+    return out
+
+
+def _bare_edges(b: Building) -> list[tuple[str, str]]:
+    """Slab edges with no beam or wall. A membrane in ETABS sends the share of such an edge to the joints at its
+    ends, past the beams; here the beams around the slab take it."""
+    like_etabs = copy.copy(b)
+    like_etabs.bare_edges_carry = True
+    area, names = defaultdict(float), defaultdict(list)
+    for name, strips in slab_strips(like_etabs)[0].items():
+        bare = sum((t0 + t1) / 2 * (e - a) for support, a, e, t0, t1 in strips if not isinstance(support, str)) / 1e6
+        if bare > 1.0:
+            story = b.slabs[name].story
+            area[story] += bare
+            names[story].append((bare, name))
+    where = "here also: bare_edges_carry" if b.bare_edges_carry else "here the beams around take it"
+    return [("WARN", f"{story}: {len(names[story])} slabs have edges with no beam, for {area[story]:.0f} m2 of load ("
+                     + ", ".join(n for _, n in sorted(names[story], reverse=True)[:6])
+                     + f"). ETABS sends it to the joints at the ends of the edge, past the beams; {where}")
+            for story in area]
+
+
 def check_model(b: Building) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     mesh = build_mesh(b)
@@ -41,6 +85,8 @@ def check_model(b: Building) -> list[tuple[str, str]]:
     for gap, beam, other in near_misses(b):
         out.append(("WARN", f"beam {beam} stops {gap} mm from {other}: they are not connected"))
     out += _column_lines(b)
+    out += _stacked_slabs(b)
+    out += _bare_edges(b)
     used = Counter(n for e in mesh.elements for n in (e.ni, e.nj))
     walls = {int(n) for grid in mesh.wall_grid.values() for row in grid for n in row}
     held = set(mesh.supports)
@@ -83,7 +129,10 @@ def equilibrium(analysis) -> list[tuple[str, str, float, float]]:
         name = c.name + (f" step {c.step}" if c.step else "")
         total = c.R.sum(axis=0)
         if c.name in loads.nodal and c.floor_forces is None:
-            out.append((name, "Z", -float(loads.nodal[c.name][:, 2].sum()), float(total[2])))
+            applied = loads.nodal[c.name].sum(axis=0)
+            out.append((name, "Z", -float(applied[2]), float(total[2])))
+            out += [(name, axis, float(applied[k]), float(-total[k])) for k, axis in enumerate("XY")
+                    if max(abs(applied[k]), abs(total[k])) > 1.0]
         elif c.floor_forces is not None:
             force = c.floor_forces.sum(axis=0)
             loose = analysis.statics[c.name] if c.name in analysis.statics else None

@@ -66,7 +66,7 @@ def slab_shape(b: Building, slab):
     import shapely
 
     shape = shapely.make_valid(shapely.Polygon(slab.outline))
-    holes = [shapely.Polygon(s.outline).buffer(0) for s in b.slabs.values() if s.opening and s.story == slab.story]
+    holes = [shapely.Polygon(h).buffer(0) for h in b.cut_outs(slab)]
     return shape.difference(shapely.union_all(holes)) if holes else shape
 
 

@@ -19,7 +19,7 @@ from osd import paths
 from osd.job import JobError, compare
 
 OWNED = ["core", "VERSION", "pyproject.toml", "uv.lock", ".python-version", "setup.ps1", "osd.cmd",
-         "README.md", "CLAUDE.md", "AGENTS.md"]
+         "README.md", "LICENSE", "CLAUDE.md", "AGENTS.md"]
 LOCAL = "settings.local.yaml"      # where this PC keeps the company files; never in the repository
 SKIP = {"__pycache__", "osd.egg-info"}
 

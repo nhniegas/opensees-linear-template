@@ -43,9 +43,11 @@ def _simplify(ring) -> list[np.ndarray]:
     return pts if area > 0 else pts[::-1]
 
 
-def panel_strips(polygon: Polygon, supports: list[Support], one_way: bool = False, angle: float = 0.0):
+def panel_strips(polygon: Polygon, supports: list[Support], one_way: bool = False, angle: float = 0.0,
+                 bare_edges: bool = False):
     """[(support, s from its start, s to, depth from, depth to)]: the slab width (mm) that
-    loads each support along its length. Sums to the panel area."""
+    loads each support along its length. Sums to the panel area. With ``bare_edges`` a side without a
+    beam takes its share too, as in ETABS: a Support named "" between its two corners."""
     corners = _simplify(list(polygon.exterior.coords))
     sides = []
     for p, q in zip(corners, corners[1:] + corners[:1]):
@@ -58,6 +60,8 @@ def panel_strips(polygon: Polygon, supports: list[Support], one_way: bool = Fals
               or (line.buffer(STEP).intersection(LineString([s.a, s.b])).length > 10)]
         held.append([s for s in on if abs(np.dot(np.subtract(s.b, s.a) / np.linalg.norm(
             np.subtract(s.b, s.a)), d)) > 0.9999])
+    if bare_edges:
+        held = [h or [Support("", tuple(p), tuple(q))] for h, (p, q, *_) in zip(held, sides)]
     carries = [bool(h) for h in held]
     if one_way:
         u = np.array([np.cos(np.radians(angle)), np.sin(np.radians(angle))])
@@ -126,7 +130,8 @@ def panel_strips(polygon: Polygon, supports: list[Support], one_way: bool = Fals
                     continue
                 w0, w1 = (tl + (th - tl) * (x - lo) / (hi - lo) for x in (x0, x1))
                 f0, f1 = np.dot(p + d * x0 - a, e), np.dot(p + d * x1 - a, e)
-                out.append((sup.name, f0, f1, w0, w1) if f0 < f1 else (sup.name, f1, f0, w1, w0))
+                name = sup.name or sup
+                out.append((name, f0, f1, w0, w1) if f0 < f1 else (name, f1, f0, w1, w0))
     return out
 
 
@@ -147,16 +152,13 @@ def slab_strips(building) -> tuple[dict[str, list], list[str]]:
             levels[round(f.i[2])].append(Support(f.name, f.i[:2], f.j[:2]))
     for w in building.walls.values():
         levels[round(w.z1)].append(Support("wall:" + w.name, w.a, w.b))
-    holes = defaultdict(list)
-    for s in building.slabs.values():
-        if s.opening:
-            holes[s.story].append(Polygon(s.outline))
     for slab in building.slabs.values():
         if slab.opening:
             continue
         shape = Polygon(slab.outline).buffer(0)
-        if holes[slab.story]:
-            shape = shape.difference(unary_union(holes[slab.story])).buffer(0)
+        holes = building.cut_outs(slab)
+        if holes:
+            shape = shape.difference(unary_union([Polygon(h).buffer(0) for h in holes])).buffer(0)
         if shape.area < 1e4:                 # the whole slab is an opening
             continue
         supports = levels[round(building.level(slab.story))]
@@ -171,7 +173,7 @@ def slab_strips(building) -> tuple[dict[str, list], list[str]]:
         taken = 0.0
         for cell in cells:
             around = [supports[k] for k in tree.query(cell.buffer(TOL * 2))] if tree is not None else []
-            strips = panel_strips(cell, around, slab.one_way, slab.span_angle)
+            strips = panel_strips(cell, around, slab.one_way, slab.span_angle, building.bare_edges_carry)
             area = sum((t1 + t2) / 2 * (b - a) for _, a, b, t1, t2 in strips)
             if area > 0 and abs(area / cell.area - 1) > 1e-4:     # a concave panel: keep the total
                 strips = [(n, a, b, t1 * cell.area / area, t2 * cell.area / area) for n, a, b, t1, t2 in strips]

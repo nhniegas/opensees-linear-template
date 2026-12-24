@@ -64,11 +64,18 @@ def write_model(model, b: Building, settings: Settings, path) -> dict[str, str]:
         _ok(model.PointObj.SetRestraint(point, flags), "a support")
     for load in b.line_loads:
         end = b.frames[load.frame].length if load.b is None else load.b
-        _ok(model.FrameObj.SetLoadDistributed(load.frame, load.pattern, 1, 10, load.a, end, load.wa, load.wb,
-                                              "Global", False, False), f"load on {load.frame}")
+        way = {"down": 10, "X": 4, "Y": 5, "2": 2, "3": 3}[load.direction]
+        _ok(model.FrameObj.SetLoadDistributed(load.frame, load.pattern, 1, way, load.a, end, load.wa, load.wb,
+                                              "Local" if way < 4 else "Global", False, False), f"load on {load.frame}")
     for load in b.point_loads:
         point = _ok(model.PointObj.AddCartesian(*load.point, "", "", "Global"), "a point load")[0]
         _ok(model.PointObj.SetLoadForce(point, load.pattern, list(load.force), False, "Global"), "a point load")
+    cut = [s.name for s in b.slabs.values() if s.holes]
+    if cut:
+        log.problems.append(f"the holes of these slabs are not in ETABS, which has them whole: {', '.join(cut)}")
+    apart = [f.name for f in b.frames.values() if not f.joined]
+    if apart:
+        log.problems.append(f"joined to what crosses them in ETABS, not in OpenSees: {', '.join(apart)}")
     path = Path(path).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     _cases(model, b, settings, ms, log, path)

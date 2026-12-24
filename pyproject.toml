@@ -7,6 +7,7 @@ build-backend = "setuptools.build_meta"
 name = "osd"
 dynamic = ["version"]
 description = "Linear analysis (OpenSeesPy) and NSCP 2015 design of RC frame and wall buildings"
+license = "MIT"
 requires-python = ">=3.12,<3.13"   # openseespywin 3.8 is built for 3.12
 dependencies = [
   # analysis

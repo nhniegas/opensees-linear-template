@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from osd.loads.panels import slab_strips
 from osd.model.building import Building, Frame
 from osd.model.member import Element, axes
 
@@ -33,6 +34,7 @@ class Mesh:
     offsets: dict[str, tuple[float, float]] = field(default_factory=dict)
     supports: dict[int, tuple[str, ...]] = field(default_factory=dict)    # node -> held directions
     wall_grid: dict[str, np.ndarray] = field(default_factory=dict)  # wall -> node numbers [level, along]
+    strips: tuple | None = None               # slab_strips, when the joints needed them
     _index: dict = field(default_factory=dict)
 
     def node(self, point) -> int:
@@ -90,6 +92,31 @@ def _on_segment(p, a, b) -> float | None:
     return t if np.linalg.norm(np.subtract(p, a) - d * t / length) <= TOL else None
 
 
+def _bare_edge_joints(b: Building, mesh: Mesh) -> None:
+    beams = defaultdict(list)
+    for f in b.frames.values():
+        if f.kind == "beam" and f.joined and abs(f.i[2] - f.j[2]) < TOL:
+            beams[round(f.i[2])].append(f)
+    lines = {z: (np.array([f.i[:2] for f in fs]), np.array([f.j[:2] for f in fs])) for z, fs in beams.items()}
+    there = defaultdict(list)              # joints and crossings so far: no second one within LINE_TOL of them
+    for x, y, z in [*mesh.xyz, *(p for ps in _crossings(b).values() for p in ps)]:
+        there[round(z)].append((x, y))
+    for name, strips in mesh.strips[0].items():
+        z = b.level(b.slabs[name].story)
+        if round(z) not in lines:
+            continue
+        start, end = lines[round(z)]
+        d = end - start
+        length = np.hypot(*d.T)
+        for at in {p for s, *_ in strips if not isinstance(s, str) for p in (s.a, s.b)}:
+            along = ((at - start) * d).sum(1) / length
+            off = np.abs((at - start)[:, 0] * d[:, 1] - (at - start)[:, 1] * d[:, 0]) / length
+            if ((off <= LINE_TOL) & (along > LINE_TOL) & (along < length - LINE_TOL)).any() and (     # as build_mesh cuts
+                    np.hypot(*(np.array(there[round(z)]) - at).T).min() > LINE_TOL):
+                mesh.node((*at, z))
+                there[round(z)].append(at)
+
+
 def build_mesh(b: Building) -> Mesh:
     mesh = Mesh(b)
     for f in b.frames.values():
@@ -98,6 +125,9 @@ def build_mesh(b: Building) -> Mesh:
         mesh.node(p)
     for load in b.point_loads:
         mesh.node(load.point)
+    if b.bare_edges_carry:                 # a joint where a slab edge with no beam meets a beam, as in ETABS
+        mesh.strips = slab_strips(b)
+        _bare_edge_joints(b, mesh)
     _mesh_walls(b, mesh)
 
     at_node = defaultdict(list)
@@ -115,7 +145,12 @@ def build_mesh(b: Building) -> Mesh:
     crossings = _crossings(b)
     for f in b.frames.values():
         cuts = {}
-        if abs(f.i[2] - f.j[2]) < TOL:
+        if not f.joined:
+            for load in b.point_loads:          # its own loads only
+                t = _on_segment(load.point, f.i, f.j)
+                if t is not None:
+                    cuts[mesh.node(load.point)] = t
+        elif abs(f.i[2] - f.j[2]) < TOL:
             z = round(f.i[2])
             a, e = np.array(f.i[:2]), np.array(f.j[:2])
             d = (e - a) / np.linalg.norm(e - a)
@@ -174,7 +209,7 @@ def _crossings(b: Building) -> dict[str, list]:
     """Points where two beams of one level cross between their joints (ETABS joins them)."""
     levels = defaultdict(list)
     for f in b.frames.values():
-        if f.kind == "beam" and abs(f.i[2] - f.j[2]) < TOL:
+        if f.kind == "beam" and f.joined and abs(f.i[2] - f.j[2]) < TOL:
             levels[round(f.i[2])].append(f)
     out = defaultdict(list)
     for beams in levels.values():

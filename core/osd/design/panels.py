@@ -69,8 +69,9 @@ def slab_model(b) -> tuple[list, list, list[str]]:
                    for kinds in (DEAD, LIVE)}
         areas.append(SlabArea(s.name, s.story, b.level(s.story), [tuple(p) for p in s.outline], s.thickness, "",
                               b.materials[s.material].fc, service[DEAD], service[LIVE], "slab loads"))
-    if openings:
-        notes.append(f"{len(openings)} openings are not taken off the panels: detail the slab around them")
+    holes = len(openings) + sum(len(s.holes) for s in b.slabs.values())
+    if holes:
+        notes.append(f"{holes} openings are not taken off the panels: detail the slab around them")
     supports = []
     for f in b.frames.values():
         if f.kind == "beam" and abs(f.i[2] - f.j[2]) < 1.0:

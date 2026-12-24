@@ -87,6 +87,7 @@ class Frame:
     release_j: str = ""
     rigid_zone: float = 0.5
     cardinal: int = 10                # 8 = top centre; stiffness is not transformed
+    joined: bool = True               # False: joined to others at its two ends only, whatever crosses it
 
     @property
     def length(self) -> float:
@@ -123,6 +124,7 @@ class Slab:
     loads: dict[str, float] = field(default_factory=dict)  # pattern -> N/mm2, down
     diaphragm: str = "D1"
     opening: bool = False
+    holes: list[list[tuple[float, float]]] = field(default_factory=list)   # openings of this slab alone
 
 
 @dataclass
@@ -134,7 +136,8 @@ class Pattern:
 
 @dataclass
 class LineLoad:
-    """Load along a frame, N/mm, positive down, from ``a`` to ``b`` (mm from joint I)."""
+    """Load along a frame, N/mm, from ``a`` to ``b`` (mm from joint I). ``direction``: "down", "X" or "Y"
+    (positive along the axis), or "2" or "3" (a local axis of the frame). Only its vertical part is mass."""
 
     frame: str
     pattern: str
@@ -142,6 +145,11 @@ class LineLoad:
     wb: float
     a: float = 0.0
     b: float | None = None
+    direction: str = "down"
+
+    def __post_init__(self):
+        if self.direction not in ("down", "X", "Y", "2", "3"):
+            raise ValueError(f"load on {self.frame}: direction is down, X, Y, 2 or 3, not {self.direction!r}")
 
 
 @dataclass
@@ -170,6 +178,7 @@ class Building:
         self.supports: dict[tuple[float, float, float], str] = {}
         self.diaphragms: dict[str, str] = {}           # story -> diaphragm name (rigid)
         self.loose_joints = False                      # True: only joints on a slab belong to the diaphragm
+        self.bare_edges_carry = False                  # True: as ETABS, a slab edge with no beam carries to its two ends
         self.mass_source: dict[str, float] = {}
         self.pdelta: dict[str, float] = {}
         self.wall_mesh = 1250.0
@@ -250,8 +259,13 @@ class Building:
         return self.walls[name]
 
     def slab(self, name: str, outline, story: str, thickness: float, material: str, **more) -> Slab:
+        more["holes"] = [[self.point(p) for p in hole] for hole in more.get("holes", ())]
         self.slabs[name] = Slab(name, story, [self.point(p) for p in outline], float(thickness), material, **more)
         return self.slabs[name]
+
+    def cut_outs(self, slab: Slab) -> list[list[tuple[float, float]]]:
+        """What is taken out of a slab: the openings of its floor and its own holes."""
+        return [s.outline for s in self.slabs.values() if s.opening and s.story == slab.story] + slab.holes
 
     def rigid_diaphragm(self, *stories: str, name: str = "D1") -> None:
         """Every joint of these levels moves with the floor. With ``loose_joints`` only those on a
@@ -264,8 +278,8 @@ class Building:
         self.supports[(x, y, self.base if elevation is None else elevation)] = fixed
 
     def line_load(self, frame: str, pattern: str, w: float, wb: float | None = None, a: float = 0.0,
-                  b: float | None = None) -> None:
-        self.line_loads.append(LineLoad(frame, pattern, w, w if wb is None else wb, a, b))
+                  b: float | None = None, direction: str = "down") -> None:
+        self.line_loads.append(LineLoad(frame, pattern, w, w if wb is None else wb, a, b, direction))
 
     # ---- file ----
     def as_dict(self) -> dict:

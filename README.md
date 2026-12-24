@@ -82,6 +82,13 @@ each measured against the largest force of that member and case.
 | `t34`: 4 levels, frame, 149 members | 0.1 % | 99.97 % |
 | `wall1`: 4 levels, frame and shear walls, 84 members | 1.4 % | 74 % |
 | a full-size frame of 2,602 members (not in this repository) | 0.7 % | 92 % (95 % of the forces over a quarter of the largest, away from its basement wall) |
+| a full-size frame of 2,728 members (not in this repository) | 0.2 % | 91 % (97 %) |
+| a full-size frame of 2,521 members (not in this repository) | 0.1 % | 92 % without wind (earthquake 98 %, gravity 83 %) |
+
+The last two do not count the drift pattern, which differs on purpose, and the small added-torsion cases (1 to 4 % of
+the earthquake moments; 4 to 8 % apart, as those cases have no P-Delta in that ETABS model). In brackets: forces over a quarter of the largest. The first of the two has slabs over
+each other, and was given the mass that ETABS counts for them. The wind of the second is not counted because ETABS lists its
+steps in another order and uses another leeward pressure (below).
 
 What differs, and why:
 
@@ -90,14 +97,24 @@ What differs, and why:
   shear of the few columns only, so its story stiffness there is not that of the story.
 - **Beams and columns that join a wall.** The two programs have different shell elements, and the forces there depend on
   the mesh in both. Use the default wall mesh (1.25 m or finer) and check these members.
-- **Slab panels with skew edges.** ETABS puts part of their load on the corner joints; here it goes to the beams.
+- **Slab edges with no beam.** ETABS gives such an edge its share of the load and sends it to the joints at its ends, past
+  the beams; here the beams around the slab take it. `osd check` gives the area; `b.bare_edges_carry = True` does as ETABS.
+- **Slabs over each other.** ETABS keeps one and drops the weight and the loads of the other; here both act, and `osd check` warns.
+- **Curved beams** are not modelled. In ETABS they join other beams at their two ends only.
 - **Round columns.** ETABS's torsion constant is 2.6 % low.
-- **Period cap.** ETABS with typed Ca and Cv caps T at 1.4 TA. Here NSCP 208.5.2.2 applies: 1.3 TA in Zone 4.
+- **Period cap.** ETABS with typed Ca and Cv caps T at 1.4 TA in some models and 1.3 TA in others. Here NSCP 208.5.2.2
+  applies: 1.3 TA in Zone 4.
+- **Drift forces.** ETABS leaves out the least base shears, as NSCP 208.6.5.2 allows; here they are kept.
 - **Wind** on stories without a diaphragm is lost in ETABS; here it goes to the floors.
+- **Leeward wind pressure** on floors of different plan. ETABS takes the largest leeward Cp of all floors for every floor; here
+  each floor has its own (one building: 5.6 % less wind along Y). NSCP Figure 207B.4-1 does not say which.
 
 On `t34`, design from OpenSees forces gives the same verdict as design from ETABS forces for every beam and column.
 On the full-size frame it was checked on 44 columns: the same verdict in every check. Its member design takes about
 16 minutes (2,113 beams, 489 columns); the analysis takes half a minute.
+On the two newer frames, against earlier sdt designs from ETABS forces: the same verdict for 98.7 % and 97.9 % of the beams,
+and 89.5 % and 90.6 % of the columns. Most of the column differences are joint shear, where this copy of sdt gives a lower
+capacity than the version used then; some are not traced.
 
 The design loop on `t34`, against the same loop run on ETABS:
 
@@ -120,5 +137,6 @@ report, not run as a load case.
 
 ## Licences
 
+The template is under the MIT licence (`LICENSE`), as is the design code in `core/sdt`.
 OpenSeesPy is free for research, education and internal use. A commercial product or service that uses it needs a licence
-from its authors. The design code in `core/sdt` is under the MIT licence in that folder.
+from its authors: the MIT licence here does not change that.

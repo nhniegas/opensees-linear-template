@@ -132,6 +132,13 @@ def read_building(d: dict[str, pd.DataFrame], title: str = "") -> tuple[Building
         b.slab(n, outline, story, float(prop["Thickness"]), str(prop["Material"]), one_way=prop["OneWayLoad"] == "Yes",
                span_angle=float(turned[n]["Angle"]) if n in turned else 0.0, loads=loads.get(n, {}),
                diaphragm=str(floor_of[n]["Diaphragm"]) if n in floor_of else "None")
+    # where two slabs overlap ETABS keeps one, here the smaller: the weight and the loads of the other are gone
+    floor = [(x, Polygon(x.outline).buffer(0)) for x in b.slabs.values() if not x.opening]
+    for x, p in floor:
+        for y, q in floor:
+            if x is not y and x.story == y.story and (p.area, x.name) > (q.area, y.name) and p.intersection(q).area > 1e5:
+                x.holes.append(list(y.outline))
+                print(f"slab {x.name}: {p.intersection(q).area / 1e6:.1f} m2 under slab {y.name} left out, as in ETABS")
     # ETABS takes the load off only where an opening lies inside one slab; one that crosses the edge
     # between two slabs leaves the load on (seen in the story masses of a full-size model)
     shapes = {x.name: (x.story, Polygon(x.outline).buffer(5.0)) for x in b.slabs.values() if not x.opening}
@@ -153,15 +160,29 @@ def read_building(d: dict[str, pd.DataFrame], title: str = "") -> tuple[Building
                               {k: float(m[k + "Mod"]) if m else 1.0 for k in ("f11", "f22", "f12", "m11", "m22", "m12")})
     b.wall_mesh = 1e9                       # as in ETABS: one element for a wall panel unless it is meshed
     b.loose_joints = True
+    b.bare_edges_carry = True
     for story in {str(r["Story"]) for r in floor_of.values() if r["Diaphragm"] != "None"}:
         b.diaphragms[story] = next(str(r["Diaphragm"]) for r in floor_of.values()
                                    if r["Story"] == story and r["Diaphragm"] != "None")
 
+    # a curved beam is taken along its chord; ETABS joins it to others at its two ends only
+    t = d["Beam Object Connectivity"]
+    for n in t["UniqueName"][~t["CurveType"].isin(["Straight", "None", None])] if "CurveType" in t else ():
+        b.frames[str(n)].joined = False
+        print(f"beam {n} is curved: along its chord here, joined at its ends")
     t = d.get("Frame Loads Assignments - Distributed")
     for r in [] if t is None else t.to_dict("records"):
         frame = b.frames[str(r["UniqueName"])]
+        way = {"Gravity": "down", "Global-X": "X", "Global-Y": "Y", "Local-2": "2", "Local-3": "3"}[str(r["Dir"])]
         b.line_load(frame.name, str(r["LoadPattern"]), float(r["ForceA"]), float(r["ForceB"]),
-                    float(r["RelDistA"]) * frame.length, float(r["RelDistB"]) * frame.length)
+                    float(r["RelDistA"]) * frame.length, float(r["RelDistB"]) * frame.length, way)
+    t = d.get("Frame Loads Assignments - Point")
+    for r in [] if t is None else t.to_dict("records"):
+        if r["LoadType"] != "Force" or r["Dir"] != "Gravity":
+            raise ValueError(f"point load on {r['UniqueName']}: only gravity forces are read, not {r['LoadType']} {r['Dir']}")
+        f = b.frames[str(r["UniqueName"])]
+        at = tuple(float(x) for x in np.array(f.i) + float(r["RelDist"]) * np.subtract(f.j, f.i))
+        b.point_loads.append(PointLoad(at, str(r["LoadPattern"]), (0.0, 0.0, -float(r["Force"]), 0.0, 0.0, 0.0)))
     t = d.get("Joint Loads Assignments - Force")
     for r in [] if t is None else t.to_dict("records"):
         if str(r["LoadPattern"]) in b.patterns:
@@ -174,14 +195,28 @@ def read_building(d: dict[str, pd.DataFrame], title: str = "") -> tuple[Building
 
 def read_settings(d: dict[str, pd.DataFrame]) -> Settings:
     e = d["Load Pattern Definitions - Auto Seismic - UBC 97"].iloc[0]
-    w = d["Load Pattern Definitions - Auto Wind - ASCE 7-10"].iloc[0]
+    winds = d["Load Pattern Definitions - Auto Wind - ASCE 7-10"]
+    winds = winds[(winds["IsAuto"] == "No") & winds["Exposure"].isin(["Diaphragms"])]
+    w = winds.iloc[0]
+    same = [c for c in ("WindSpeed", "ExpType", "kzt", "GustFact", "Kd", "BotStory", "TopStory", "Parapet") if winds[c].nunique() > 1]
+    if same:
+        print("wind patterns differ in", ", ".join(same), "- the first is used for all")
     seismic = Seismic(ca=float(e["Ca"]), cv=float(e["Cv"]), r=float(e["R"]), importance=float(e["I"]),
                       bottom=str(e["BotStory"]), top=str(e["TopStory"]),
-                      period_cap=1.4)       # ETABS knows no zone when Ca and Cv are typed
+                      period_cap=1.4)
+    # with typed Ca and Cv ETABS caps the period at 1.4 TA in some models and at 1.3 TA in others: from its run
+    top = d["Story Definitions"]
+    heights = pd.to_numeric(top["Height"])
+    names = [str(x) for x in top["Story"]]
+    level = {n: float(heights.iloc[k:].sum()) for k, n in enumerate(names)}
+    used = pd.to_numeric(e.get("TUsed"), errors="coerce")
+    if used is not None and np.isfinite(used):
+        ta = seismic.ct * ((level[seismic.top] - level.get(seismic.bottom, 0.0)) / 1000) ** 0.75
+        seismic.period_cap = next((c for c in (1.3, 1.4) if abs(float(used) / ta - c) < 0.01), 1.4)
     wind = Wind(speed_mph=float(w["WindSpeed"]), exposure=str(w["ExpType"]), kzt=float(w["kzt"]), gust=float(w["GustFact"]),
                 kd=float(w["Kd"]), bottom=str(w["BotStory"]), top=str(w["TopStory"]),
                 parapet=float(w["ParapetHt"] or 0.0) if w["Parapet"] == "Yes" else 0.0, drop_undiaphragmed=True)
     t = d["Load Case Definitions - Response Spectrum"]
     spectra = {str(r["Name"]): ("X" if r["LoadName"] == "U1" else "Y", float(r["TransAccSF"])) for r in t.to_dict("records")}
     modes = int(float(d["Modal Case Definitions - Eigen"]["MaxModes"].dropna().iloc[0]))
-    return Settings(seismic=seismic, wind=wind, wind_cases=("WX",), spectra=spectra, modes=modes)
+    return Settings(seismic=seismic, wind=wind, wind_cases=tuple(winds["Name"].astype(str)), spectra=spectra, modes=modes)

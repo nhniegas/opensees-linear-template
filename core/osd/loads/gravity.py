@@ -1,6 +1,7 @@
 """Every load pattern as forces on the nodes and as line loads on the elements."""
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 
 import numpy as np
@@ -19,6 +20,7 @@ class PatternLoads:
         b = mesh.building
         self.warnings: list[str] = []
         self.global_z: dict[str, dict[int, list]] = defaultdict(lambda: defaultdict(list))
+        self.sideways: dict[str, dict[int, list]] = defaultdict(lambda: defaultdict(list))   # and its local direction
         self.direct: dict[str, np.ndarray] = {}
         self.lumped: dict[str, np.ndarray] = {}      # vertical load of each pattern as mass sees it
         self.weights: dict[str, np.ndarray] = {}
@@ -27,7 +29,9 @@ class PatternLoads:
         dead = [p.name for p in b.patterns.values() if p.self_weight]
         for name in dead:
             self._self_weight(name, b.patterns[name].self_weight)
-        strips, self.warnings = slab_strips(b)
+        strips, self.warnings = getattr(mesh, "strips", None) or slab_strips(b)
+        self.warnings = list(self.warnings)
+        self._adrift: dict[str, float] = {}       # slab edge corners with no joint: load that moved to the nearest one
         self.strips = strips
         for slab in b.slabs.values():
             if slab.opening:
@@ -39,10 +43,13 @@ class PatternLoads:
             for name, q in loads.items():
                 if q:
                     for support, a, e, t1, t2 in strips.get(slab.name, ()):
-                        self._line(name, support, a, e, q * t1, q * t2)
+                        self._line(name, support, a, e, q * t1, q * t2, z=b.level(slab.story))
         for load in b.line_loads:
             end = b.frames[load.frame].length if load.b is None else load.b
-            self._line(load.pattern, load.frame, load.a, end, load.wa, load.wb)
+            self._line(load.pattern, load.frame, load.a, end, load.wa, load.wb, load.direction)
+        for name, load in self._adrift.items():
+            self.warnings.append(f"{name}: {load / 1e3:.0f} kN of slab edges without a beam has no joint at the corner of the "
+                                 "slab and goes to the nearest one")
         for name in b.patterns:
             self._lump(name)
         for pattern, frame, a, e, w in self._own:
@@ -56,8 +63,18 @@ class PatternLoads:
     def _direct(self, pattern: str) -> np.ndarray:
         return self.direct.setdefault(pattern, np.zeros((len(self.mesh.xyz), 6)))
 
-    def _line(self, pattern: str, support: str, a: float, b: float, wa: float, wb: float) -> None:
-        """A downward line load along a frame or the top of a wall."""
+    def _line(self, pattern: str, support: str, a: float, b: float, wa: float, wb: float,
+              direction: str = "down", z: float = 0.0) -> None:
+        """A line load along a frame, or a downward one along the top of a wall."""
+        if not isinstance(support, str):           # a slab edge with no beam: to the joints at its ends
+            total, moment = (wa + wb) / 2 * (b - a), (b - a) * (wa * (2 * a + b) + wb * (a + 2 * b)) / 6
+            far = moment / math.dist(support.a, support.b)
+            for at, load in ((support.a, total - far), (support.b, far)):
+                n, off = self._nearest(at, z)
+                self._direct(pattern)[n, 2] -= load
+                if off > 50.0:
+                    self._adrift[pattern] = self._adrift.get(pattern, 0.0) + load
+            return
         if support.startswith("wall:"):
             self._on_wall(pattern, support[5:], a, b, wa, wb)
             return
@@ -66,7 +83,18 @@ class PatternLoads:
             lo, hi = max(a, e.start), min(b, e.start + e.L)
             if hi - lo > 1e-6:
                 w0, w1 = (wa + (wb - wa) * (x - a) / (b - a) for x in (lo, hi))
-                self.global_z[pattern][k].append((lo - e.start, hi - e.start, w0, w1))
+                line = (lo - e.start, hi - e.start, w0, w1)
+                if direction == "down":
+                    self.global_z[pattern][k].append(line)
+                else:
+                    along = {"X": e.R[:, 0], "Y": e.R[:, 1], "2": np.eye(3)[1], "3": np.eye(3)[2]}[direction]
+                    self.sideways[pattern][k].append((*line, along))
+
+    def _nearest(self, at: tuple[float, float], z: float) -> tuple[int, float]:
+        """The joint of the level closest to a point in plan, and how far it is."""
+        xyz = np.array(self.mesh.xyz)
+        off = np.hypot(xyz[:, 0] - at[0], xyz[:, 1] - at[1]) + 1e3 * np.abs(xyz[:, 2] - z)
+        return int(np.argmin(off)), float(off.min())
 
     def _on_wall(self, pattern: str, wall: str, a: float, b: float, wa: float, wb: float) -> None:
         top = self.mesh.wall_grid[wall][-1]
@@ -88,7 +116,13 @@ class PatternLoads:
         """ETABS lumps the load a member carries by statics on each element, and the member's own
         weight half to each end of the whole member (wherever other beams cut it)."""
         out = np.zeros(len(self.mesh.xyz))
-        for k, lines in self.global_z.get(pattern, {}).items():
+        down = {k: list(lines) for k, lines in self.global_z.get(pattern, {}).items()}
+        for k, lines in self.sideways.get(pattern, {}).items():       # a local load can have a vertical part
+            for a, b, wa, wb, along in lines:
+                c = -float(along @ self.mesh.elements[k].R[:, 2])
+                if abs(c) > 1e-9:
+                    down.setdefault(k, []).append((a, b, wa * c, wb * c))
+        for k, lines in down.items():
             e = self.mesh.elements[k]
             for a, b, wa, wb in lines:
                 total = (wa + wb) / 2 * (b - a)
@@ -151,11 +185,12 @@ class PatternLoads:
     def _finish(self, pattern: str) -> None:
         nodal = np.array(self.direct.get(pattern, np.zeros((len(self.mesh.xyz), 6))), dtype=float)
         pieces = {}
-        for k, lines in self.global_z.get(pattern, {}).items():
+        down, side = self.global_z.get(pattern, {}), self.sideways.get(pattern, {})
+        for k in [*down, *(k for k in side if k not in down)]:
             e = self.mesh.elements[k]
-            down = -e.R[:, 2]                      # the local components of a unit load downward
-            local = tuple([(a, b, wa * c, wb * c) for a, b, wa, wb in lines] if abs(c) > 1e-9 else []
-                          for c in down)
+            lines = [(*x, -e.R[:, 2]) for x in down.get(k, ())] + side.get(k, [])   # with the local components
+            local = tuple([(a, b, wa * v[d], wb * v[d]) for a, b, wa, wb, v in lines if abs(v[d]) > 1e-9]
+                          for d in range(3))
             pieces[k] = local
             f = e.joint_forces(local)
             nodal[e.ni] += f[:6]
