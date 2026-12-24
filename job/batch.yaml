@@ -1,0 +1,32 @@
+# Options to compare: osd batch
+# Every option starts from the model of the job and changes only what it lists.
+# Results: output/batch/comparison.xlsx (and .csv)
+
+design: true          # design the beams and columns too (slower); false: analysis only
+workers: 0            # processes at once; 0 = as many as the processor and the free memory allow
+
+options:
+  As modelled: {}
+
+  # Larger columns:
+  #   resize:                     # every member of a section: [width, depth] in mm, or a diameter
+  #     C500X500: [600, 600]
+  #   sizes:                      # single members: a section of the model, or [width, depth]
+  #     2F-C1: C600X600
+  #     2F-B4: [300, 600]
+  #
+  # Stronger concrete:
+  #   materials:                  # f'c in MPa; Ec follows from it (NSCP 419.2.2.1)
+  #     C28: 35
+  #
+  # Heavier floors:
+  #   loads:                      # factor on every load of a pattern (not on self weight)
+  #     LIVERED: 1.25
+  #
+  # Other criteria:
+  #   seismic: {ca: 0.44, cv: 0.768, r: 8.5, importance: 1.25}
+  #   wind: {speed_mph: 155}
+  #   analysis: {pdelta: true, modes: 12, spectrum_ratio: 0.9}
+  #   modifiers:                  # stiffness of all beams or columns
+  #     beam: {I22: 0.35, I33: 0.35}
+  #   design: {rho: 1.2}          # any answer of the design

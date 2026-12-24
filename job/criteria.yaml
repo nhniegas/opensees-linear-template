@@ -6,7 +6,7 @@ seismic:
   importance: 1.0       # NSCP Table 208-1
   ct: 0.0731            # NSCP 208.5.2.2 Method A
   zone_factor: 0.4      # NSCP 208.4.4.1
-  nv: 1.2               # HOLD - NSCP Table 208-5
+  nv: 1.2               # HOLD - NSCP Table 208-6
   # bottom: GF          # story the seismic height starts from; the base when left out
 wind:
   speed_kph: 240        # HOLD - NSCP Figure 207A.5-1

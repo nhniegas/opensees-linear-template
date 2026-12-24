@@ -20,6 +20,7 @@ from osd.job import JobError, compare
 
 OWNED = ["core", "VERSION", "pyproject.toml", "uv.lock", ".python-version", "setup.ps1", "osd.cmd",
          "README.md", "CLAUDE.md", "AGENTS.md"]
+LOCAL = "settings.local.yaml"      # where this PC keeps the company files; never in the repository
 SKIP = {"__pycache__", "osd.egg-info"}
 
 
@@ -75,8 +76,10 @@ def new_job(target: Path | str, master: Path = paths.ROOT) -> Path:
     for name in owned:
         _copy(master / name, target / name)
     shutil.copytree(master / "job", target / "job", ignore=shutil.ignore_patterns("__pycache__", "job.lock"))
+    if (master / LOCAL).exists():
+        _copy(master / LOCAL, target / LOCAL)
     (target / "output").mkdir()
-    (target / ".gitignore").write_text(".venv/\n__pycache__/\n*.egg-info/\noutput/logs/\n", "utf-8", newline="\n")
+    (target / ".gitignore").write_text(".venv/\n__pycache__/\n*.egg-info/\nsettings.local.yaml\noutput/logs/\n", "utf-8", newline="\n")
     write_lock(target, {"version": version_of(master), "commit": commit_of(master), "master": str(master),
                         "created": dt.date.today().isoformat(), "frozen": False, "files": owned})
     return target

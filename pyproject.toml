@@ -14,7 +14,7 @@ dependencies = [
   # design code copied from sdt
   "concreteproperties", "sectionproperties", "steelpy", "openpyxl", "rich",
   # views
-  "matplotlib", "pyvista", "plotly", "opsvis",
+  "matplotlib", "pyvista", "plotly",
   # reports and drawings
   "PyLaTeX", "python-docx", "pypdf", "pymupdf", "ezdxf", "pyyaml", "psutil",
   # ETABS verification model (Windows COM)

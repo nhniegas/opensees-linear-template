@@ -42,6 +42,11 @@ class MemberDesign:
     columns: pd.DataFrame | None = None
     column_groups: list = field(default_factory=list)
     joints: pd.DataFrame | None = None
+    slabs: object = None                               # osd.design.panels: SlabDesign and WallDesign
+    wall_design: object = None
+    slab_marks: list = field(default_factory=list)     # the same, as the drawings take them
+    slab_panels: list = field(default_factory=list)
+    walls: list = field(default_factory=list)
 
 
 def pattern_kinds(analysis) -> dict[str, str]:

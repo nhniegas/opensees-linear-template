@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 
@@ -123,7 +124,8 @@ class Job:
         return read_criteria(self.yaml("criteria.yaml"))
 
     def design_options(self) -> DesignOptions:
-        given = _known(DesignOptions, self.yaml("design.yaml"), "design.yaml")
+        given = self.yaml("design.yaml")
+        given = _known(DesignOptions, {k: v for k, v in given.items() if k not in ("slabs", "walls")}, "design.yaml")
         base = DesignOptions()
         for k in ("beam_bars", "column_bars"):
             if k in given:
@@ -136,18 +138,53 @@ class Job:
         """Titles for sheets and reports."""
         return self.yaml("project.yaml")
 
+    def holds(self) -> list[dict]:
+        """``holds.yaml``: what the engineer keeps open. Each needs a reason, and a member or the item it covers."""
+        out = self.yaml("holds.yaml").get("holds") or []
+        for h in out:
+            wrong = set(h) - {"member", "check", "covers", "reason"}
+            if wrong or not str(h.get("reason") or "").strip():
+                raise JobError(f"holds.yaml: each hold has a reason, and member (check) or covers: {h}")
+        return out
+
+    def unconfirmed(self) -> list[dict]:
+        """The lines of the job's yaml files whose comment says HOLD, as holds: they go on the sheets and in the report."""
+        out = []
+        for name in ("criteria.yaml", "design.yaml"):
+            path = self.folder / name
+            for line in path.read_text("utf-8").splitlines() if path.exists() else []:
+                found = re.match(r"^\s*(\w+)\s*:\s*([^#]+?)\s*#\s*HOLD\b[\s:-]*(.*)$", line)
+                if found:
+                    key, value, why = found.groups()
+                    out.append({"covers": f"{name} {key}", "reason": f"{key} = {value} to be confirmed" + (f" ({why})" if why else "")})
+        return out
+
+    # ---- walls: the piers carry the names sdt gives the legs ----
+    def _named(self, building):
+        if building.walls:
+            from osd.loop.walls import label_legs
+            label_legs(building)
+        return building
+
+    def _design(self, run: Run, progress) -> None:
+        from osd.design.panels import add_panels
+        given = self.yaml("design.yaml")
+        run.design = design_members(run.analysis, run.options, progress)
+        add_panels(run.design, run.analysis, run.options, given.get("slabs"), given.get("walls"), progress)
+
     # ---- the calculation ----
-    def analyse(self, building=None, log=print) -> Run:
+    def analyse(self, building=None, log=print, criteria: Criteria | None = None,
+                options: DesignOptions | None = None) -> Run:
         """Analysis with Ax and rho, without member design."""
         from osd.irregularity.seismic_factors import redundancy, torsion_amplification
 
-        c = self.criteria()
+        c = criteria or self.criteria()
         s = c.settings
         if c.spectrum_ratio:
             s.spectrum_ratio = c.spectrum_ratio
-        b = building if building is not None else self.building(log=log)
+        b = self._named(building if building is not None else self.building(log=log))
         a = analyze(b, s, log)
-        run = Run(a, self.design_options())
+        run = Run(a, options or self.design_options())
         if s.seismic and a.modes is not None:
             run.ax = torsion_amplification(a)
             if run.ax:
@@ -164,20 +201,21 @@ class Job:
             log(f"Redundancy factor rho = {rho:.2f}" + (" (given)" if c.rho is not None else ""))
         return run
 
-    def calculate(self, building=None, log=print, progress=None) -> Run:
+    def calculate(self, building=None, log=print, progress=None, criteria: Criteria | None = None,
+                  options: DesignOptions | None = None) -> Run:
         """Analysis, design, irregularity and drift."""
         from osd.irregularity.check import check_irregularity
 
-        c = self.criteria()
-        run = self.analyse(building, log)
-        run.design = design_members(run.analysis, run.options, progress)
+        c = criteria or self.criteria()
+        run = self.analyse(building, log, c, options)
+        self._design(run, progress)
         if run.analysis.settings.seismic and run.analysis.modes is not None:
             run.irregularity = check_irregularity(run.analysis, run.design.columns)
             if c.spectrum_ratio is None and run.irregularity.is_regular and c.judged_regular:
                 # NSCP 208.5.3.5.4: 90 % of the static base shear for a regular structure
                 s = replace(run.analysis.settings, spectrum_ratio=0.9)
                 run.analysis = analyze(run.analysis.building, s, log)
-                run.design = design_members(run.analysis, run.options, progress)
+                self._design(run, progress)
                 run.irregularity = check_irregularity(run.analysis, run.design.columns)
                 run.notes.append("Regular structure: spectrum scaled to 90 % of the static base shear")
             elif c.spectrum_ratio is None:
@@ -185,6 +223,19 @@ class Job:
                                  + ("" if run.irregularity.irregular else ": the judged irregularity types are not confirmed"))
         run.drift = check_drift(run.analysis, c.drift, run.options)
         return run
+
+
+def open_items(run: Run) -> list[str]:
+    """What does not pass besides the beams and columns: walls, slabs, drift. For the design summary and the sheets."""
+    from etabs_api.workflows.drift_check import failures
+
+    out = [f"Wall {x}" for x in run.design.wall_design.failing] if run.design and run.design.wall_design else []
+    if run.design and run.design.slabs:
+        out += [f"Slab {d.mark or d.panel.areas[0]} at {d.panel.story} ({' '.join(d.panel.areas)}): "
+                + ("; ".join(d.flags) or "does not pass") for d in run.design.slabs.designs if not d.passed]
+    if run.drift:
+        out += [f"Drift, {level}: {f.text}" for level, f in failures(run.drift)]
+    return out
 
 
 # ---- a short record of the results, to see what a change does ----

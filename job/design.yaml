@@ -7,3 +7,8 @@ column_bars: {dmain: 25, dties: 12, cover: 40}
 long_limit: 480         # long-term deflection limit, L / this
 reduce_live: true
 pattern_factor: 0.75
+
+# Slabs (NSCP 406-408): bars in mm. Any field of SlabOptions in core/sdt/design/concrete/slabs/design.py.
+slabs: {fy: 414, bar: 12, max_spacing: 300}
+# Walls. f'c comes from the model. ordinary: names of walls (W1, W2) that are not special (418.10).
+walls: {fy: 414, bar_v: 16, bar_h: 12, cover: 40, module: 50, decides: displacement, ordinary: []}

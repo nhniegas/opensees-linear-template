@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import os
-import shutil
 import sys
 import time
 from pathlib import Path
@@ -13,6 +11,7 @@ from osd.job import Job, JobError
 
 FAILED = 1            # the run is complete and something in it does not pass
 STOPPED = 2           # the command could not be done
+IN_REPORT = ("model", "drift", "wind drift", "shear")      # with the modes and the design ratios; the rest stays in views
 
 
 def say(text: str = "") -> None:
@@ -55,7 +54,8 @@ def _design(job, a):
     folder = job.output / "results"
     save_summary(run, folder / "summary.json")
     d = run.design
-    for name, table in (("beams", d.beams), ("columns", d.columns), ("joints", d.joints)):
+    for name, table in (("beams", d.beams), ("columns", d.columns), ("joints", d.joints), ("slabs", d.slabs.table),
+                        ("walls", d.wall_design.table)):
         if table is not None and len(table):
             table.to_csv(folder / f"{name}.csv", index=False, encoding="utf-8-sig")
     if run.irregularity:
@@ -87,11 +87,20 @@ def failing(run) -> list[str]:
 
 def design(job, a) -> int:
     run, code = _design(job, a)
-    bad = failing(run)
+    return FAILED if _outcome(job, run) or code else 0
+
+
+def _outcome(job, run) -> bool:
+    """Say what passes and what does not. True when something fails."""
+    from osd.job import open_items
+    bad, others = failing(run), open_items(run)
     n = len(run.design.beams["UniqueName"].unique()) if run.design.beams is not None and len(run.design.beams) else 0
     m = len(run.design.columns["UniqueName"].unique()) if run.design.columns is not None and len(run.design.columns) else 0
     say(f"{n} beams and {m} columns designed, {len(bad)} do not pass")
-    for line in bad:
+    slabs, walls = run.design.slabs.designs, run.design.wall_design.designs
+    if slabs or walls:
+        say(f"{len(slabs)} slab panels and {len(walls)} wall stories designed")
+    for line in [*bad, *others]:
         say("  " + line)
     for note in run.notes:
         say(note)
@@ -101,7 +110,7 @@ def design(job, a) -> int:
         for x in run.irregularity.to_judge:
             say(f"For the engineer to judge - {x}")
     say(f"Tables, irregularity and drift: {job.output / 'results'}")
-    return FAILED if bad or code else 0
+    return bool(bad or others)
 
 
 def irregularity(job, a) -> int:
@@ -136,6 +145,160 @@ def compare(job, a) -> int:
     if not data.exists():
         raise JobError("No ETABS results yet: osd etabs --analyse")
     return compare_with(job.analyse(log=say).analysis, data, job.output / "etabs", say)
+
+
+def loop(job, a) -> int:
+    """Resize until every member passes. The job's sizes are not touched: the result is a proposal."""
+    from osd.loop.run import result_text, run_loop, write_proposal
+    c, given = job.criteria(), {**job.yaml("loop.yaml")}
+    given.setdefault("redundancy_system", c.system)
+    settings, options = c.settings, job.design_options()
+    if c.spectrum_ratio:
+        settings.spectrum_ratio = c.spectrum_ratio
+    if c.rho is not None:
+        from dataclasses import replace
+        options = replace(options, rho=c.rho)
+    folder = job.output / "loop"
+    r = run_loop(job.model().build, settings, options, c.drift, given, job.sizes(), job.output / "logs" / "loop.log",
+                 verbose=not a.quiet)
+    files = write_proposal(r, folder)
+    _keep_loop(r, folder / "loop.json")
+    say(result_text(r))
+    say(f"Proposal: {files['sizes']}\nRead it, then: osd accept-sizes")
+    return 0 if r.passed else FAILED
+
+
+def _keep_loop(r, path: Path) -> None:
+    """What the report says about the loop."""
+    import json
+    path.write_text(json.dumps({
+        "status": r.status, "iterations": r.iterations, "failing": r.failing, "after": r.after,
+        "changes": [{"member": c.member, "old": c.old, "new": c.new, "reason": c.reason} for c in r.changes]},
+        indent=1), "utf-8", newline="\n")
+
+
+def _kept_loop(job) -> dict | None:
+    """The last loop, when the sizes in use are the ones it proposed."""
+    import json
+    from types import SimpleNamespace
+    path, sizes = job.output / "loop" / "loop.json", job.sizes()
+    data = json.loads(path.read_text("utf-8")) if path.exists() else None
+    if not data or any(sizes.get(n) != s for n, s in data["after"].items()):
+        return None
+    return {**data, "changes": [SimpleNamespace(**c) for c in data["changes"]]}
+
+
+def accept_sizes(job, a) -> int:
+    from osd.loop.sizes import accept_sizes as accept
+    proposal = job.output / "loop" / "sizes_proposed.yaml"
+    if not proposal.exists():
+        raise JobError("No proposal yet: osd loop")
+    changed = accept(proposal, job.sizes_file, a.force)
+    for name, (old, new) in changed.items():
+        say(f"  {name}: {old or '(as in model.py)'} -> {new}")
+    say(f"{len(changed)} sizes written to {job.sizes_file}" if changed else "The job has these sizes already")
+    return 0
+
+
+def _views(job, run, interactive: bool = True) -> list:
+    from osd.viz.views import write_views
+    return write_views(run.analysis, run.design, job.output / "views", run.options, interactive=interactive, log=say)
+
+
+def view(job, a) -> int:
+    run = job.calculate(log=say) if a.design else job.analyse(log=say)
+    out = _views(job, run)
+    say(f"{len(out)} views: {job.output / 'views' / 'index.html'}")
+    return 0
+
+
+def _report(job, run, views) -> None:
+    from osd.report.calcs import write_calculations
+    from osd.report.tables import write_workbook
+    from osd.report.word import to_pdf, write_report
+    r, project = run, job.project()
+    held = [{"item": h.get("covers") or f"{h.get('member', '')} {h.get('check', '')}".strip(), "where": h.get("member", ""),
+             "detail": h["reason"]} for h in [*job.holds(), *job.unconfirmed()]]
+    project["holds"] = [*(project.get("holds") or []), *held]
+    title, folder = project.get("title", ""), job.output / "report"
+    w, s = r.design.wall_design, r.design.slabs
+    files = write_calculations(r.design, r.options, job.output / "calcs", title,
+                               walls=(w.designs, lambda wall: w.inputs[wall.number]) if w.designs else None,
+                               slabs=(s.designs, s.options) if s.designs else None, log=say)
+    write_workbook(folder / "results", title, r.analysis, r.design, r.irregularity, r.drift, r.options.smrf, project["holds"])
+    docx = write_report(project, r.analysis, r.design, r.irregularity, r.drift,
+                        [(v.file, v.caption) for v in views if Path(v.file).stem in IN_REPORT or Path(v.file).stem.startswith(("mode ", "ratios "))], folder / "report",
+                        None, _kept_loop(job), r.options, r.rho, files)
+    try:
+        say(f"Report: {to_pdf(docx)}")
+    except Exception as error:            # Word is not on every PC: the .docx is complete without it
+        say(f"[WARN] {docx} is written, but Word did not make the PDF: {error}")
+
+
+def report(job, a) -> int:
+    run, code = _design(job, a)
+    _report(job, run, _views(job, run, interactive=False))
+    return FAILED if _outcome(job, run) or code else 0
+
+
+def _draw(job, run, kind: str) -> int:
+    from osd.drawings import SubmittalRefused
+    from osd.drawings import draw as make
+    from osd.job import open_items
+    project, options = job.project(), job.yaml("drawings.yaml")
+    options["project"] = options.get("project") or project.get("title", "")
+    try:
+        done = make(run.analysis.building, run.design, options, job.output / "drawings" / kind, kind, open_items(run),
+                    [*job.holds(), *job.unconfirmed()], log=say)
+    except SubmittalRefused as refused:
+        say(f"[FAIL] Submittal refused: {refused}")
+        say("Settle these, or record a HOLD in job\\holds.yaml on the engineer's word")
+        return FAILED
+    for text in done.messages:
+        say(text)
+    for text in done.problems:
+        say(f"[WARN] {text}")
+    say(f"{len(done.sheets)} sheets, {len(done.issues)} open items: {done.pdf}")
+    return 0
+
+
+def draw(job, a) -> int:
+    run, code = _design(job, a)
+    kind = "submittal" if a.submittal else "checkprint"
+    if code and a.submittal:
+        say("[FAIL] Submittal refused: the analysis checks above do not pass")
+        return FAILED
+    return _draw(job, run, kind)
+
+
+def run_all(job, a) -> int:
+    """check, analyse, design, irregularity, views, report and the check print. The loop is separate: it changes sizes."""
+    from osd.model.check import check_model
+    if _checks(check_model(job.building(log=say))):
+        say("The model does not pass its checks: nothing was calculated")
+        return FAILED
+    run, code = _design(job, a)
+    bad = _outcome(job, run)
+    _report(job, run, _views(job, run))
+    code = _draw(job, run, "checkprint") or code
+    return FAILED if bad or code else 0
+
+
+def batch(job, a) -> int:
+    from osd.batch.job import evaluate_job
+    from osd.batch.options import load_options
+    from osd.batch.runner import run_batch
+    path = job.folder / "batch.yaml"
+    if not path.exists():
+        raise JobError("job/batch.yaml is missing: it lists the options to compare")
+    data = load_options(path)
+    folder = job.output / "batch"
+    done = run_batch(data["options"], evaluate_job, folder, data["workers"],
+                     context={"root": str(job.root), "design": data["design"]}, log=say)
+    from osd.batch.runner import comparison
+    say(comparison(done).drop(columns=["Error"]).set_index("Option").T.to_string())
+    say(f"Comparison: {folder / 'comparison.xlsx'}")
+    return 0 if all(o.ok for o in done) else FAILED
 
 
 def update(job, a) -> int:
@@ -198,7 +361,16 @@ def parser() -> argparse.ArgumentParser:
     add("analyze", analyze, "analyse; periods, base shears, equilibrium")
     add("irregularity", irregularity, "NSCP Tables 208-9 and 208-10 and what follows from them")
     add("design", design, "design all members with their present sizes", quiet)
-    _more(add, yes)
+    add("loop", loop, "resize the members until they pass; proposes sizes", quiet)
+    add("accept-sizes", accept_sizes, "take the sizes the loop proposed (on the engineer's word)",
+        (("--force",), {**yes, "help": "also when the loop did not converge"}))
+    add("view", view, "pictures and the 3D model", (("--design",), {**yes, "help": "with the design ratios"}))
+    add("report", report, "calculation sheets, workbook and the Word report", quiet)
+    add("draw", draw, "plans and schedules on sheets: the check print", quiet,
+        (("--checkprint",), {**yes, "help": "stamped FOR CHECKING, open items clouded (the default)"}),
+        (("--submittal",), {**yes, "help": "clean sheets as DWG and PDF; refused while a check fails without a HOLD"}))
+    add("run", run_all, "check, design, views, report and check print", quiet)
+    add("batch", batch, "calculate the options of batch.yaml side by side")
     add("etabs", etabs, "write the same model for ETABS (verification only)",
         (("--analyse",), {**yes, "help": "run it there too and keep the results"}))
     add("compare", compare, "OpenSees against the ETABS run")
@@ -211,10 +383,6 @@ def parser() -> argparse.ArgumentParser:
     add("sync-sdt", sync_sdt, "compare the design code with sdt (from the master)",
         (("--copy",), {**yes, "help": "copy it again"}))
     return p
-
-
-def _more(add, yes) -> None:
-    """The commands of the later phases."""
 
 
 def main(argv: list[str] | None = None) -> int:

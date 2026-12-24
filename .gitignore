@@ -18,5 +18,6 @@ benchmarks/**/reference/*.pkl
 *.tmp
 *.bak
 .env
+settings.local.yaml
 # client models and results never leave this PC
 benchmarks/private/

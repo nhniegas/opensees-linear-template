@@ -1,0 +1,8 @@
+# What the engineer keeps open on purpose. A submittal is refused while a check fails, unless it is held here.
+# A hold is printed on the sheets and listed in the report. Only the engineer writes or approves one.
+holds: []
+#  - member: GF-C1                # a beam or column by its name
+#    check: JOINT SHEAR           # optional: only this failing check
+#    reason: "Column enlarged to 600 in the next revision"
+#  - covers: "Drift, "            # or words of an item of the building (wall, slab, drift)
+#    reason: "Waiting for the wall layout"

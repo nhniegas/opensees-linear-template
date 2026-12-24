@@ -567,18 +567,6 @@ wheels = [
 ]
 
 [[package]]
-name = "opsvis"
-version = "1.4.2"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "openseespy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/e6/e4/7e312f8e97a0755b620876bbbae295aef6f69dac0557a4b768d304542fa9/opsvis-1.4.2.tar.gz", hash = "sha256:9a45fc4b9abd5331757f81896b6178785487ced4d765afcfd99cd38ad46999cc", size = 58557, upload-time = "2026-12-23T08:44:29.991Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/d6/f5/b75cbb692cbb2ed40da0eb74b4aac7e1d773acda8d98c7d29561efade3cd/opsvis-1.4.2-py3-none-any.whl", hash = "sha256:c772cba4b0c2402e1d74f164011b67adbd6ea29524470212cc2abb986975512c", size = 61190, upload-time = "2026-12-23T08:44:28.016Z" },
-]
-
-[[package]]
 name = "ordered-set"
 version = "4.1.0"
 source = { registry = "https://pypi.org/simple" }
@@ -598,7 +586,6 @@ dependencies = [
     { name = "numpy" },
     { name = "openpyxl" },
     { name = "openseespy" },
-    { name = "opsvis" },
     { name = "pandas" },
     { name = "plotly" },
     { name = "psutil" },
@@ -631,7 +618,6 @@ requires-dist = [
     { name = "numpy" },
     { name = "openpyxl" },
     { name = "openseespy", specifier = ">=3.8" },
-    { name = "opsvis" },
     { name = "pandas", specifier = "<3" },
     { name = "plotly" },
     { name = "psutil" },
