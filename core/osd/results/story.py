@@ -3,6 +3,10 @@
 The drift of a story is the largest over its joints that have a joint straight below; the
 "average" is the middle of the largest and the smallest, which on a rigid floor is the drift of
 the centre line between its two ends.
+
+A level can be a sub-level: a landing or a footing step where a few columns end and the others
+pass without a joint. The story above it is measured to the next level where at least half of its
+columns have a joint. ETABS measures it to the sub-level, with the shear of the few columns only.
 """
 from __future__ import annotations
 
@@ -19,24 +23,32 @@ class StoryLevel:
     name: str
     top: float
     bottom: float
+    floor: float                 # the level its drift is measured from: ``bottom``, or lower past a sub-level
     joints: np.ndarray           # at the top of the story
-    below: np.ndarray            # the joint straight below each, or -1
+    below: np.ndarray            # the joint straight below each at ``floor``, or -1
 
     @property
     def height(self) -> float:
-        return self.top - self.bottom
+        """What the drift is divided by."""
+        return self.top - self.floor
 
 
 def story_levels(building, xyz: np.ndarray) -> list[StoryLevel]:
     """The stories from the top down."""
-    out, bottom = [], building.base
+    plan = [tuple(p) for p in np.round(xyz[:, :2] / TOLERANCE)]
+
+    def at(z: float) -> dict[tuple, int]:
+        return {plan[n]: n for n in np.flatnonzero(np.abs(xyz[:, 2] - z) < TOLERANCE)}
+
+    out, lower = [], [(building.base, at(building.base))]             # the levels under the story, the nearest last
     for s in building.stories:
         joints = np.flatnonzero(np.abs(xyz[:, 2] - s.elevation) < TOLERANCE)
-        under = {tuple(np.round(xyz[n, :2] / TOLERANCE)): n
-                 for n in np.flatnonzero(np.abs(xyz[:, 2] - bottom) < TOLERANCE)}
-        out.append(StoryLevel(s.name, s.elevation, bottom, joints, np.array(
-            [under.get(tuple(np.round(xyz[n, :2] / TOLERANCE)), -1) for n in joints], int)))
-        bottom = s.elevation
+        held = [plan[n] for n in joints if any(plan[n] in under for _, under in lower)]
+        floor, under = next(((z, u) for z, u in reversed(lower) if held and 2 * sum(p in u for p in held) >= len(held)),
+                            lower[-1])
+        out.append(StoryLevel(s.name, s.elevation, lower[-1][0], floor, joints,
+                              np.array([under.get(plan[n], -1) for n in joints], int)))
+        lower.append((s.elevation, at(s.elevation)))
     return out[::-1]
 
 
@@ -92,23 +104,27 @@ class StoryResults:
         return [(s.name, float(self.a.engine.node_mass[np.abs(z - s.top) < TOLERANCE].sum())) for s in self.levels]
 
     def axial(self, patterns: list[str]) -> dict[str, float]:
-        """Gravity load carried across the bottom of each story by its columns and walls, N."""
+        """Gravity load carried across the floor of each story by its columns and walls, N."""
         out = dict.fromkeys(self.order, 0.0)
-        story_of = {f.name: f.story for f in self.a.building.frames.values() if f.kind == "column"}
-        bottom: dict[int, str] = {}
-        index = self.a.station_index
-        first = np.flatnonzero(np.r_[True, np.diff(index) != 0])
-        for row in first:
+        xyz, index, piers = self.a.mesh.xyz, self.a.station_index, self.a.piers
+        columns = {f.name for f in self.a.building.frames.values() if f.kind == "column"}
+        crossing: dict[str, tuple[list, list]] = {s.name: ([], []) for s in self.levels}
+        for row in np.flatnonzero(np.r_[True, np.diff(index) != 0]):
             e = self.a.mesh.elements[index[row]]
-            if e.frame in story_of and e.start < TOLERANCE:
-                bottom[int(row)] = story_of[e.frame]
+            if e.frame in columns:
+                low, high = xyz[e.ni][2], xyz[e.nj][2]
+                for s in self.levels:
+                    if low < s.floor + TOLERANCE < high:
+                        crossing[s.name][0].append(row)
+        tops = {(c.pier, c.story): c.z for c in piers if c.location == "Top"}
+        for k, c in enumerate(piers):
+            for s in self.levels:
+                if c.location == "Bottom" and c.z < s.floor + TOLERANCE < tops[c.pier, c.story]:
+                    crossing[s.name][1].append(k)
         for name in patterns:
             c = self.a.case(name)
-            for row, story in bottom.items():
-                out[story] -= c.F[row, 0]
-            for cut, forces in zip(self.a.piers, c.W if c.W is not None else []):
-                if cut.location == "Bottom":
-                    out[cut.story] -= forces[0]
+            for story, (rows, cuts) in crossing.items():
+                out[story] -= float(c.F[rows, 0].sum()) + (float(c.W[cuts, 0].sum()) if cuts else 0.0)
         return {k: abs(v) for k, v in out.items()}
 
 

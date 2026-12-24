@@ -57,7 +57,7 @@ def levels(analysis) -> pd.DataFrame:
     """Every level from the top: elevation, story height, mass."""
     stories = StoryResults(analysis)
     mass = dict(stories.masses())
-    rows = [[s.name, s.top / 1000, s.height / 1000, mass[s.name]] for s in stories.levels]
+    rows = [[s.name, s.top / 1000, (s.top - s.bottom) / 1000, mass[s.name]] for s in stories.levels]
     rows.append(["Base", analysis.building.base / 1000, None, None])
     return pd.DataFrame(rows, columns=["Level", "Elevation (m)", "Height (m)", "Mass (t)"])
 

@@ -310,6 +310,9 @@ def _basis(r: Report, c: _Content, views) -> None:
         rows.insert(4, ["Seismic story drift", f"0.7 R times the elastic drift, not over {limit:.3f} h", "NSCP 208.6.4, 208.6.5"])
         rows.insert(5, ["Wind story drift", f"h / {c.drift.wind_denominator:.0f}", "Project limit; NSCP 207 sets none"])
     r.table(["Check", "Criterion", "Reference"], rows, [22, 43, 35], "Acceptance criteria")
+    if c.options.choices():
+        r.table(["Item", "Choice of the engineer", "Reference"], [list(x) for x in c.options.choices()], [25, 42, 33],
+                "Design choices that leave a check out or change its rule")
 
 
 def _raw(c: _Content, kind: str) -> pd.DataFrame:

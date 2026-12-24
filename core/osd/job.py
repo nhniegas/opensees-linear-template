@@ -130,9 +130,13 @@ class Job:
         for k in ("beam_bars", "column_bars"):
             if k in given:
                 given[k] = {**getattr(base, k), **given[k]}
-        if "full_live" in given:
-            given["full_live"] = tuple(given["full_live"] or ())
-        return replace(base, **given)
+        for k in ("full_live", "earth_cover_stories"):
+            if k in given:
+                given[k] = tuple(str(v) for v in given[k] or ())
+        try:
+            return replace(base, **given)
+        except (TypeError, ValueError) as e:
+            raise JobError(f"design.yaml: {e}") from e
 
     def project(self) -> dict:
         """Titles for sheets and reports."""

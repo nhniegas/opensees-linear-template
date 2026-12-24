@@ -64,7 +64,7 @@ def story_table(analysis) -> pd.DataFrame:
                 ratio = float(D[top == n].max(initial=0.0))
                 at = floors.get(s.name)
                 U = max(abs(c.U[at[0], k]) for c in drift or strength) if at else np.nan
-                rows.append({"Story": s.name, "Elevation": s.top, "Bottom": s.bottom, "Direction": d, "Load": load,
+                rows.append({"Story": s.name, "Elevation": s.top, "Bottom": s.floor, "Direction": d, "Load": load,
                              "Shear_kN": V[n] / 1e3, "Drift": ratio, "Displacement_mm": U,
                              "Inelastic": 0.7 * r * ratio if load != "Wind" else np.nan})
     return pd.DataFrame(rows)

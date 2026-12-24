@@ -85,6 +85,9 @@ each measured against the largest force of that member and case.
 
 What differs, and why:
 
+- **Stories over a sub-level** (a landing or footing step where only a few columns have a joint). The template measures the
+  story to the next level where at least half of its columns have a joint. ETABS measures it to the sub-level, with the
+  shear of the few columns only, so its story stiffness there is not that of the story.
 - **Beams and columns that join a wall.** The two programs have different shell elements, and the forces there depend on
   the mesh in both. Use the default wall mesh (1.25 m or finer) and check these members.
 - **Slab panels with skew edges.** ETABS puts part of their load on the corner joints; here it goes to the beams.
@@ -93,6 +96,8 @@ What differs, and why:
 - **Wind** on stories without a diaphragm is lost in ETABS; here it goes to the floors.
 
 On `t34`, design from OpenSees forces gives the same verdict as design from ETABS forces for every beam and column.
+On the full-size frame it was checked on 44 columns: the same verdict in every check. Its member design takes about
+16 minutes (2,113 beams, 489 columns); the analysis takes half a minute.
 
 The design loop on `t34`, against the same loop run on ETABS:
 

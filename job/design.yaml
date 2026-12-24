@@ -8,6 +8,20 @@ long_limit: 480         # long-term deflection limit, L / this
 reduce_live: true
 pattern_factor: 0.75
 
+# The other questions of sdt. The report states each one that leaves a check out.
+check_top_level: true         # strong column, joint shear and Ve at the roof; false: left out; joints: only Ve kept
+check_foundation_level: true  # the same at the columns of the lowest story
+earth_cover_stories: []       # levels whose beams get 75 mm cover, e.g. [GF]
+exempt_short_spans: false     # girders with a clear span under 4d without the SMRF rules (NSCP 418.6.2.1(a))
+girder_continuity: false      # support bars matched with the next girder in line
+deflection_flanges: false     # deflection as T- and L-beams, with the slab (NSCP 406.3.2.1)
+deflection_stages: {months_before_partitions: 0, dead_share_before: 1.0}   # 0: all long-term deflection counted
+carrier_depth: true           # a beam is at least as deep as the beams it carries
+compatibility_torsion: true   # beam torsion at most phi Tcr (NSCP 422.7.3.2)
+office_bar_spacing: true      # at most 150 mm clear between beam bars
+continuous_bars: true         # more column bars above are carried down
+bottom_cover: none            # 75 mm at the columns of the lowest story: enlarge (the section) or bars (move the bars in)
+
 # Slabs (NSCP 406-408): bars in mm. Any field of SlabOptions in core/sdt/design/concrete/slabs/design.py.
 slabs: {fy: 414, bar: 12, max_spacing: 300}
 # Walls. f'c comes from the model. ordinary: names of walls (W1, W2) that are not special (418.10).

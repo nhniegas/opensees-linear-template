@@ -66,6 +66,16 @@ def test_default_file_gives_the_sdt_settings():
     assert s.ranges["CR"]["size"] == [400, 1000, 100] and s.resize_for_drift and not s.design_walls
 
 
+def test_the_loop_designs_with_the_answers_of_the_job():
+    """A size chosen by other rules than those of the final design would be wrong."""
+    given = {"check_top_level": "joints", "check_foundation_level": False, "exempt_short_spans": True, "girder_continuity": True,
+             "deflection_flanges": True}
+    design = DesignOptions(**given, earth_cover_stories=("GF",), deflection_stages={"months_before_partitions": 3})
+    s = loop_settings(read_options(), design, DriftOptions(), ["ULS 1"])
+    assert {k: getattr(s, k) for k in given} == given
+    assert s.beam_earth_cover_stories == ("GF",) and s.deflection_stages.active
+
+
 @pytest.mark.parametrize("wrong", [{"colum_max": 1000}, {"walls": {"thick": 1}}, {"ranges": {"G": {"width": [300, 600, 100]}}},
                                    {"beam_min_ratio": 0.2}, {"max_rounds": 0}])
 def test_a_wrong_loop_file_is_refused(wrong):

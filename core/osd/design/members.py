@@ -32,6 +32,52 @@ class DesignOptions:
     pattern_factor: float | None = 0.75
     rho: float = 1.0
     full_live: tuple[str, ...] = ()          # live patterns with f1 = 1.0 (NSCP 203.3.1)
+    # what sdt also asks; as given here nothing is left out
+    check_top_level: bool | str = True       # strong column, joint shear and Ve there; "joints": only Ve kept
+    check_foundation_level: bool = True      # the same at the columns of the lowest story
+    earth_cover_stories: tuple[str, ...] = ()   # levels whose beams get 75 mm cover
+    exempt_short_spans: bool = False         # girders with a clear span under 4d without the SMRF rules
+    girder_continuity: bool = False          # support bars matched with the next girder in line
+    deflection_flanges: bool = False         # deflection of T- and L-beams, with the slab
+    deflection_stages: dict | None = None    # {months_before_partitions: 3, dead_share_before: 0.8}
+
+    def __post_init__(self):
+        if self.check_top_level not in (True, False, "joints"):
+            raise ValueError(f"check_top_level is true, false or joints, not {self.check_top_level!r}")
+        self.stages()
+
+    def stages(self):
+        """When the partitions are built, as sdt takes it."""
+        from design.concrete.beams.deflection import DeflectionStages
+
+        given = self.deflection_stages or {}
+        wrong = set(given) - {"months_before_partitions", "dead_share_before"}
+        if wrong:
+            raise ValueError(f"deflection_stages: unknown {', '.join(sorted(wrong))}")
+        stages = DeflectionStages(**{k: float(v) for k, v in given.items()})
+        if stages.months_before_partitions < 0 or not 0 <= stages.dead_share_before <= 1:
+            raise ValueError("deflection_stages: months from 0, and a share of the dead load from 0 to 1")
+        return stages
+
+    def choices(self) -> list[tuple[str, str, str]]:
+        """The answers that leave a check out or change its rule: for the report. Empty when there are none."""
+        out = []
+        reference = "NSCP 418.7.3, 418.7.6, 418.8 (ACI 18.7.3, 18.7.6, 18.8)"
+        if self.smrf and self.check_top_level is not True:
+            out.append(("Topmost level", "Strong column and joint shear not checked" + (
+                "" if self.check_top_level else "; the columns are designed for the analysis shear"), reference))
+        if self.smrf and not self.check_foundation_level:
+            out.append(("Columns of the lowest story", "Strong column and joint shear not checked; designed for the analysis shear",
+                        reference))
+        if self.smrf and self.exempt_short_spans:
+            out.append(("Girders with a clear span under 4d", "Designed without the special moment frame rules",
+                        "NSCP 418.6.2.1(a) (ACI 18.6.2.1(a))"))
+        if self.compatibility_torsion:
+            out.append(("Beam torsion", "Limited to phi Tcr where it redistributes after cracking; the adjoining members are to carry the difference",
+                        "NSCP 422.7.3.2, 422.7.3.3 (ACI 22.7.3.2, 22.7.3.3)"))
+        if self.stages().active:
+            out.append(("Long-term deflection", self.stages().describe(), "NSCP 424.2.4.1 (ACI 24.2.4.1)"))
+        return out
 
 
 @dataclass
@@ -98,17 +144,24 @@ def extract(connector: ModelTables, options: DesignOptions) -> tuple[dict[str, p
 def design_beams(tables: dict, options: DesignOptions, progress=None, load_path=None) -> pd.DataFrame:
     from design.concrete.beams.design import design_beams as sdt_beams
 
+    unknown = set(options.earth_cover_stories) - set(tables["FRAME DATA"]["Story"].astype(str))
+    if unknown:
+        raise ValueError(f"earth_cover_stories: no members at {', '.join(sorted(unknown))}")
     return sdt_beams(tables, options.smrf, options.gravity_combo, options.beam_bars,
                      long_limit_divisor=options.long_limit, progress=progress, carrier_depth=options.carrier_depth,
                      compatibility_torsion=options.compatibility_torsion,
-                     office_bar_spacing=options.office_bar_spacing, load_path=load_path)
+                     office_bar_spacing=options.office_bar_spacing, load_path=load_path,
+                     earth_cover_stories=options.earth_cover_stories, exempt_short_spans=options.exempt_short_spans,
+                     deflection_stages=options.stages(), deflection_flanges=options.deflection_flanges,
+                     girder_continuity=options.girder_continuity)
 
 
 def design_columns(tables: dict, beams: pd.DataFrame, options: DesignOptions, progress=None):
     from design.concrete.columns.design import design_columns as sdt_columns
 
     return sdt_columns(tables, beams, options.smrf, **options.column_bars, progress=progress,
-                       continuous_vertical_bars=options.continuous_bars, bottom_story_cover=options.bottom_cover)
+                       continuous_vertical_bars=options.continuous_bars, bottom_story_cover=options.bottom_cover,
+                       check_top_level=options.check_top_level, check_foundation_level=options.check_foundation_level)
 
 
 def design_members(analysis, options: DesignOptions, progress=None) -> MemberDesign:
