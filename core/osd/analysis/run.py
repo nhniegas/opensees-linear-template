@@ -1,0 +1,256 @@
+"""One linear analysis of a building: every load case solved, forces at every station."""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from osd.analysis.engine import Engine, Modes
+from osd.loads.gravity import PatternLoads
+from osd.loads.lateral import (Seismic, SeismicForces, Spectrum, Wind, cqc, cqc_matrix, nscp_spectrum,
+                               seismic_floor_forces, static_forces, wind_steps)
+from osd.model.building import G, Building
+from osd.model.mesh import Mesh, build_mesh
+
+
+@dataclass
+class Case:
+    """One load case (or one step of it). ``U``: (nodes + floors, 6). ``F``: (stations, 6),
+    P V2 V3 T M2 M3. ``R``: (nodes, 6) reactions. Spectrum cases hold the positive maxima."""
+
+    name: str
+    kind: str                         # "LinStatic" or "LinRespSpec"
+    U: np.ndarray
+    F: np.ndarray
+    R: np.ndarray
+    step: int | None = None
+    floor_forces: np.ndarray | None = None
+    story: np.ndarray | None = None   # spectrum only: story (V along X, V along Y, T)
+
+
+@dataclass
+class Settings:
+    """What to run beside the gravity patterns. Names follow the ETABS model."""
+
+    seismic: Seismic | None = None
+    wind: Wind | None = None
+    seismic_cases: dict[str, tuple[str, int, bool]] = field(default_factory=lambda: {
+        "EQXPE": ("X", 1, True), "EQXNE": ("X", -1, True), "EQYPE": ("Y", 1, True), "EQYNE": ("Y", -1, True),
+        "EQXSD": ("X", 0, False), "EQYSD": ("Y", 0, False)})      # 0: both eccentricities, two steps
+    wind_cases: tuple[str, ...] = ("WX",)
+    spectra: dict[str, tuple[str, float | None]] = field(default_factory=lambda: {
+        "RSAX": ("X", None), "RSAY": ("Y", None), "RSAXD": ("X", None), "RSAYD": ("Y", None)})
+    spectrum_ratio: float = 1.0       # of the static base shear (NSCP 208.5.3.5.4)
+    modes: int = 12
+    amplify: dict[str, dict[str, float]] = field(default_factory=dict)   # Ax: direction -> story -> factor
+    pdelta: bool = True
+
+
+@dataclass
+class Analysis:
+    building: Building
+    mesh: Mesh
+    loads: PatternLoads
+    engine: Engine
+    settings: Settings
+    cases: list[Case]
+    modes: Modes | None
+    statics: dict[str, SeismicForces]
+    scales: dict[str, float]
+    station_index: np.ndarray         # element of each station
+    station_x: np.ndarray             # distance from node I of the element
+    seconds: float = 0.0
+
+    def case(self, name: str, step: int | None = None) -> Case:
+        return next(c for c in self.cases if c.name == name and (step is None or c.step == step))
+
+    def names(self) -> list[str]:
+        return list(dict.fromkeys(c.name for c in self.cases))
+
+
+class Recovery:
+    """Member forces at all stations from joint displacements, in one matrix product."""
+
+    def __init__(self, mesh: Mesh):
+        self.elements = mesh.elements
+        rows, index, x = [], [], []
+        self.first = []
+        for k, e in enumerate(mesh.elements):
+            self.first.append(len(index))
+            rows.append(e.recovery())
+            index += [k] * len(e.stations)
+            x += e.stations.tolist()
+        self.matrix = np.concatenate(rows) if rows else np.zeros((0, 6, 12))
+        self.index, self.x = np.array(index, int), np.array(x)
+        self.ends = np.array([[e.ni, e.nj] for e in mesh.elements])
+        ends = []                                     # P at the lower end, for P-Delta
+        for e in mesh.elements:
+            k, _ = e.stiffness()
+            ends.append(-(k[0] @ e.rigid() @ e.turn()))
+        self.axial = np.array(ends)
+
+    def report_pdelta(self, springs) -> None:
+        """Column shears are reported with the P-Delta part (as ETABS): they add up to the story
+        shear, while the slope of the moments is the shear of the member alone."""
+        rate: dict[tuple[int, int], float] = {}
+        for low, high, r in springs:
+            rate[low, high] = r
+        for k, e in enumerate(self.elements):
+            r = rate.get((e.ni, e.nj)) or rate.get((e.nj, e.ni))
+            if r and len(e.stations):
+                turn = e.turn()
+                a = slice(self.first[k], self.first[k] + len(e.stations))
+                self.matrix[a, 1] -= r * (turn[7] - turn[1])
+                self.matrix[a, 2] -= r * (turn[8] - turn[2])
+
+    def _member_u(self, U: np.ndarray) -> np.ndarray:
+        return U[self.ends].reshape(len(self.elements), 12)
+
+    def forces(self, U: np.ndarray, pieces: dict | None = None) -> np.ndarray:
+        out = np.einsum("sij,sj->si", self.matrix, self._member_u(U)[self.index])
+        for k, local in (pieces or {}).items():
+            e = self.elements[k]
+            if len(e.stations):
+                a = self.first[k]
+                out[a:a + len(e.stations)] += e.loaded(local)
+        return out
+
+    def axial_start(self, U: np.ndarray, pieces: dict) -> np.ndarray:
+        out = np.einsum("ej,ej->e", self.axial, self._member_u(U))
+        for k, local in pieces.items():
+            _, f0 = self.elements[k].stiffness(local)
+            out[k] -= f0[0]
+        return out
+
+
+def merge(loads: PatternLoads, factors: dict[str, float]) -> dict[int, tuple]:
+    out: dict[int, tuple] = {}
+    for name, factor in factors.items():
+        for k, local in loads.pieces[name].items():
+            lists = out.setdefault(k, ([], [], []))
+            for d in range(3):
+                lists[d].extend((a, b, factor * p, factor * q) for a, b, p, q in local[d])
+    return out
+
+
+def analyze(b: Building, settings: Settings, log=lambda text: None) -> Analysis:
+    start = time.perf_counter()
+    mesh = build_mesh(b)
+    loads = PatternLoads(mesh)
+    for warning in loads.warnings:
+        log("WARNING " + warning)
+    engine = Engine(mesh, loads.mass(b.mass_source))
+    by_story = {s.name: s.elevation for s in b.stories}
+    recovery = Recovery(mesh)
+    log(f"{len(mesh.xyz)} nodes, {len(mesh.elements)} members, {len(mesh.shells)} shells")
+    if settings.pdelta and b.pdelta:
+        pieces = merge(loads, b.pdelta)
+        rounds = engine.set_pdelta(loads.combine(b.pdelta), lambda U: recovery.axial_start(U, pieces))
+        log(f"P-Delta settled in {rounds} rounds")
+        recovery.report_pdelta(engine.springs)
+    engine.build()
+    modes = engine.modes(settings.modes) if engine.floors else None
+    engine.build()
+
+    cases: list[Case] = []
+    reactions = [np.zeros((len(mesh.xyz), 6))]
+
+    def static(name, nodal, floor=None, pieces=None, step=None):
+        U = engine.solve(nodal, floor)
+        total = engine.reactions()
+        R, reactions[0] = total - reactions[0], total
+        case = Case(name, "LinStatic", U, recovery.forces(U, pieces), R, step, floor)
+        cases.append(case)
+        return case
+
+    empty = np.zeros((len(mesh.xyz), 6))
+    for name, pattern in b.patterns.items():
+        if pattern.kind not in ("Seismic", "Wind", "Seismic (Drift)"):
+            static(name, loads.nodal[name], None, loads.pieces[name])
+
+    statics: dict[str, SeismicForces] = {}
+    if settings.seismic and modes is not None:
+        s = settings.seismic
+        base = by_story.get(s.bottom, b.base)
+        for name, (direction, sign, capped) in settings.seismic_cases.items():
+            column = 0 if direction == "X" else 1
+            period = float(modes.periods[int(np.argmax(modes.mass_ratio[:, column]))])
+            force = static_forces(s, direction, period, engine.floors, base, capped)
+            statics[name] = force
+            for n, e in enumerate([sign] if sign else [1, -1]):
+                floor = seismic_floor_forces(force, engine.floors, e * s.eccentricity, settings.amplify.get(direction))
+                static(name, empty, floor, step=None if sign else n + 1)
+    if settings.wind and engine.floors:
+        w = settings.wind
+        steps = wind_steps(w, engine.floors, by_story.get(w.bottom, b.base))
+        for name in settings.wind_cases:
+            for n, (_, floor) in enumerate(steps):
+                static(name, empty, floor, step=n + 1)
+    scales = {}
+    if settings.seismic and modes is not None and settings.spectra:
+        scales = _spectra(settings, engine, modes, recovery, statics, cases, static)
+    return Analysis(b, mesh, loads, engine, settings, cases, modes, statics, scales, recovery.index, recovery.x,
+                    time.perf_counter() - start)
+
+
+def _spectra(settings, engine, modes, recovery, statics, cases, static) -> dict[str, float]:
+    """Response spectrum cases: modes by CQC, then the accidental torsion added as absolute values."""
+    s = settings.seismic
+    periods, values = nscp_spectrum(s.ca, s.cv)
+    omega = np.sqrt(modes.omega2)
+    rho = cqc_matrix(omega, 0.05)
+    sa = np.interp(modes.periods, periods, values)                  # g, straight lines as ETABS
+    modal_F = np.array([recovery.forces(shape) for shape in modes.shapes])
+    n = len(engine.xyz)
+    out = {}
+    m = engine.mass_matrix
+    inertia = modes.shapes[:, :, [0, 1, 5]] * m[None] * modes.omega2[:, None, None]   # force per unit amplitude
+    levels = np.array([f.z for f in engine.floors])
+    twist = ([], [], [])                                            # response to a unit torque on each floor
+    for k in range(len(engine.floors)):
+        floor = np.zeros((len(engine.floors), 3))
+        floor[k, 2] = 1e9
+        c = static("torque", np.zeros((n, 6)), floor)
+        cases.pop()
+        for store, value in zip(twist, (c.U, c.F, c.R)):
+            store.append(value / 1e9)
+    twist = tuple(np.array(x) for x in twist)
+    modal_R = np.array([engine.modal_reactions(shape, w) for shape, w in zip(modes.shapes, modes.omega2)])
+    for name, (direction, scale) in settings.spectra.items():
+        column = 0 if direction == "X" else 1
+        amplitude = modes.participation[:, column] * sa / modes.omega2  # for a scale of 1 mm/s2 per g
+        force = inertia * amplitude[:, None, None]                   # (modes, nodes + floors, 3)
+        shear = force.sum(axis=1)
+        dynamic = cqc(shear, rho)[column]
+        if scale is None:
+            drift = name.endswith("D")
+            target = next(f.base_shear for f in statics.values() if f.direction == direction and
+                          drift == (f.period > 1.3 * f.period_a + 1e-9 or f is statics.get(f"EQ{direction}SD")))
+            scale = max(settings.spectrum_ratio * target / dynamic, G * s.importance / s.r)
+        out[name] = scale
+        U = cqc(modes.shapes * amplitude[:, None, None], rho) * scale
+        F = cqc(modal_F * amplitude[:, None, None], rho) * scale
+        # accidental torsion: story torques (floor force times eccentricity, summed down) are combined
+        # over the modes; their steps are applied to the floors as one static load, added in absolute value
+        across = np.array([f.width[1 if direction == "X" else 0] for f in engine.floors])
+        amplify = settings.amplify.get(direction, {})
+        arm = across * s.eccentricity * np.array([amplify.get(f.story, 1.0) for f in engine.floors])
+        torque = force[:, n:, column] * arm                          # (modes, floors)
+        below = levels[None, :] >= levels[:, None] - 1.0             # (story, floors at or above it)
+        story_torque = cqc(torque @ below.T, rho) * scale
+        order = np.argsort(-levels)
+        steps = np.zeros(len(levels))
+        steps[order] = np.diff(story_torque[order], prepend=0.0)
+        tU, tF, tR = (np.abs(np.einsum("f,f...->...", steps, x)) for x in twist)
+        story = np.zeros((len(levels), 3))
+        for k, z in enumerate(levels):
+            above = np.concatenate([engine.xyz[:, 2] >= z - 1.0, levels >= z - 1.0])
+            xy = np.concatenate([engine.xyz[:, :2], [[f.x, f.y] for f in engine.floors]])
+            fx, fy = force[:, above, 0], force[:, above, 1]
+            t = force[:, above, 2].sum(1) + (fy * xy[above, 0] - fx * xy[above, 1]).sum(1)
+            story[k] = cqc(np.stack([fx.sum(1), fy.sum(1), t], axis=1), rho) * scale
+            story[k, 2] += story_torque[k]
+        R = cqc(modal_R * amplitude[:, None, None], rho) * scale
+        cases.append(Case(name, "LinRespSpec", U + tU, F + tF, R + tR, None, steps, story))
+    return out

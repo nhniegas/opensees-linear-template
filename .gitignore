@@ -1,0 +1,22 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+# results are rebuilt by `osd run`
+output/
+benchmarks/*/output/
+benchmarks/**/reference/*.pkl
+# ETABS models and their results
+*.edb
+*.EDB
+*.ebk
+*.$et
+*.e2k
+*.log
+*.tmp
+*.bak
+.env
+# client models and results never leave this PC
+benchmarks/private/

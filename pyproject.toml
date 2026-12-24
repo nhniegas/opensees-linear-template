@@ -1,0 +1,42 @@
+# OpenSeesPy linear design template. `osd <command>` after setup.ps1.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "osd"
+dynamic = ["version"]
+description = "Linear analysis (OpenSeesPy) and NSCP 2015 design of RC frame and wall buildings"
+requires-python = ">=3.12,<3.13"   # openseespywin 3.8 is built for 3.12
+dependencies = [
+  # analysis
+  "openseespy>=3.8", "numpy", "scipy", "pandas<3", "pyarrow", "shapely",
+  # design code copied from sdt
+  "concreteproperties", "sectionproperties", "steelpy", "openpyxl", "rich",
+  # views
+  "matplotlib", "pyvista", "plotly", "opsvis",
+  # reports and drawings
+  "PyLaTeX", "python-docx", "pypdf", "pymupdf", "ezdxf", "pyyaml", "psutil",
+  # ETABS verification model (Windows COM)
+  "comtypes; platform_system == 'Windows'",
+]
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+osd = "osd.cli:main"
+
+[tool.setuptools.dynamic]
+version = { file = "VERSION" }
+
+[tool.setuptools.packages.find]
+where = ["core"]
+include = ["osd*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+extend-exclude = ["core/sdt"]

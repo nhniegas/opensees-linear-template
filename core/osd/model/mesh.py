@@ -1,0 +1,226 @@
+"""From the building to nodes and elements: frames split where others meet them, rigid end
+zones, output stations, and walls meshed into shells."""
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from osd.model.building import Building, Frame
+from osd.model.member import Element, axes
+
+TOL = 1.0            # mm: joints closer than this are one
+STATION = 500.0      # largest distance between output stations of a beam
+COLUMN_STATIONS = 3
+
+
+@dataclass
+class Shell:
+    wall: str
+    nodes: tuple[int, int, int, int]          # counter-clockwise from the lower left corner
+
+
+@dataclass
+class Mesh:
+    building: Building
+    xyz: list[tuple[float, float, float]] = field(default_factory=list)
+    elements: list[Element] = field(default_factory=list)
+    shells: list[Shell] = field(default_factory=list)
+    pieces: dict[str, list[int]] = field(default_factory=dict)      # frame -> its elements in order
+    offsets: dict[str, tuple[float, float]] = field(default_factory=dict)
+    wall_grid: dict[str, np.ndarray] = field(default_factory=dict)  # wall -> node numbers [level, along]
+    _index: dict = field(default_factory=dict)
+
+    def node(self, point) -> int:
+        """The node at ``point``, made when it is not there."""
+        cell = tuple(int(math.floor(c / TOL + 0.5)) for c in point)
+        for dx in (0, -1, 1):
+            for dy in (0, -1, 1):
+                for dz in (0, -1, 1):
+                    n = self._index.get((cell[0] + dx, cell[1] + dy, cell[2] + dz))
+                    if n is not None and math.dist(self.xyz[n], point) <= TOL:
+                        return n
+        self.xyz.append(tuple(float(c) for c in point))
+        self._index[cell] = len(self.xyz) - 1
+        return len(self.xyz) - 1
+
+
+def _column_reach(section, column_angle: float, direction) -> float:
+    """Half the column size facing a beam: the side whose axis is closer to the beam."""
+    turn = math.degrees(math.atan2(direction[1], direction[0])) - column_angle
+    along_2 = abs(math.cos(math.radians(turn))) >= math.sqrt(0.5) - 1e-9
+    return (section.depth if along_2 else section.width) / 2
+
+
+def _end_offsets(b: Building, mesh: Mesh, at_node: dict) -> None:
+    """The automatic end length offsets: a beam from the column faces, a column from the
+    soffit of the deepest beam at its top."""
+    for f in b.frames.values():
+        ends = []
+        for end, other in ((f.i, f.j), (f.j, f.i)):
+            offset = 0.0
+            here = at_node[mesh.node(end)]
+            if f.kind == "beam":
+                d = (other[0] - end[0], other[1] - end[1])
+                for g in here:
+                    if g.kind == "column":
+                        offset = max(offset, _column_reach(b.sections[g.section], g.angle, d))
+            elif end is f.j:
+                for g in here:
+                    if g.kind == "beam":                 # a beam askew to the column counts less (ETABS)
+                        turn = math.degrees(math.atan2(g.j[1] - g.i[1], g.j[0] - g.i[0])) - f.angle
+                        askew = math.radians((turn + 45.0) % 90.0 - 45.0)
+                        round_column = b.sections[f.section].circular
+                        offset = max(offset, b.sections[g.section].depth * (
+                            1.0 if round_column else math.cos(askew) ** 2))
+            ends.append(offset)
+        mesh.offsets[f.name] = (ends[0], ends[1])
+
+
+def _on_segment(p, a, b) -> float | None:
+    """Distance along a-b of a point strictly inside it, or None."""
+    d = np.subtract(b, a)
+    length = np.linalg.norm(d)
+    t = float(np.dot(np.subtract(p, a), d) / length)
+    if t <= TOL or t >= length - TOL:
+        return None
+    return t if np.linalg.norm(np.subtract(p, a) - d * t / length) <= TOL else None
+
+
+def build_mesh(b: Building) -> Mesh:
+    mesh = Mesh(b)
+    for f in b.frames.values():
+        mesh.node(f.i), mesh.node(f.j)
+    for p in b.supports:
+        mesh.node(p)
+    for load in b.point_loads:
+        mesh.node(load.point)
+    _mesh_walls(b, mesh)
+
+    at_node = defaultdict(list)
+    for f in b.frames.values():
+        at_node[mesh.node(f.i)].append(f)
+        at_node[mesh.node(f.j)].append(f)
+    _end_offsets(b, mesh, at_node)
+
+    by_level = defaultdict(list)           # joints by elevation, to split the beams
+    by_plan = defaultdict(list)            # joints by plan point, to split the columns
+    for n, (x, y, z) in enumerate(mesh.xyz):
+        by_level[round(z)].append(n)
+        by_plan[round(x / 10), round(y / 10)].append(n)
+    level_xy = {z: np.array([mesh.xyz[n][:2] for n in ns]) for z, ns in by_level.items()}
+    crossings = _crossings(b)
+    for f in b.frames.values():
+        cuts = {}
+        if abs(f.i[2] - f.j[2]) < TOL:
+            z = round(f.i[2])
+            a, e = np.array(f.i[:2]), np.array(f.j[:2])
+            d = (e - a) / np.linalg.norm(e - a)
+            rel = level_xy[z] - a
+            t = rel @ d
+            off = np.abs(rel[:, 0] * d[1] - rel[:, 1] * d[0])
+            for k in np.nonzero((off <= TOL) & (t > TOL) & (t < f.length - TOL))[0]:
+                cuts[by_level[z][k]] = float(t[k])
+            for p in crossings.get(f.name, ()):
+                n = mesh.node(p)
+                cuts[n] = _on_segment(mesh.xyz[n], f.i, f.j) or math.dist(f.i, mesh.xyz[n])
+        elif abs(f.i[0] - f.j[0]) < TOL and abs(f.i[1] - f.j[1]) < TOL:
+            for n in by_plan[round(f.i[0] / 10), round(f.i[1] / 10)]:
+                t = _on_segment(mesh.xyz[n], f.i, f.j)
+                if t is not None:
+                    cuts[n] = t
+        _split(b, mesh, f, sorted(cuts.items(), key=lambda c: c[1]))
+    return mesh
+
+
+def _crossings(b: Building) -> dict[str, list]:
+    """Points where two beams of one level cross between their joints (ETABS joins them)."""
+    levels = defaultdict(list)
+    for f in b.frames.values():
+        if f.kind == "beam" and abs(f.i[2] - f.j[2]) < TOL:
+            levels[round(f.i[2])].append(f)
+    out = defaultdict(list)
+    for beams in levels.values():
+        P = np.array([f.i[:2] for f in beams])
+        D = np.array([f.j[:2] for f in beams]) - P
+        length = np.linalg.norm(D, axis=1)
+        for m in range(len(beams)):
+            cross = D[m, 0] * D[:, 1] - D[m, 1] * D[:, 0]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                w = P - P[m]
+                t = (w[:, 0] * D[:, 1] - w[:, 1] * D[:, 0]) / cross
+                u = (w[:, 0] * D[m, 1] - w[:, 1] * D[m, 0]) / cross
+            hit = (np.abs(cross) > 1e-6 * length * length[m]) & (t * length[m] > TOL) & (
+                (1 - t) * length[m] > TOL) & (u * length > TOL) & ((1 - u) * length > TOL)
+            for n in np.nonzero(hit)[0]:
+                p = P[m] + t[n] * D[m]
+                out[beams[m].name].append((float(p[0]), float(p[1]), beams[m].i[2]))
+    return out
+
+
+def _split(b: Building, mesh: Mesh, f: Frame, cuts) -> None:
+    section, material = b.sections[f.section], b.materials[b.sections[f.section].material]
+    mods = f.mods
+    ri, rj = (f.rigid_zone * o for o in mesh.offsets[f.name])
+    face_i, face_j = mesh.offsets[f.name]
+    points = [(mesh.node(f.i), 0.0), *cuts, (mesh.node(f.j), f.length)]
+    R = axes(f.i, f.j, f.angle)
+    mesh.pieces[f.name] = []
+    for k, ((na, sa), (nb, sb)) in enumerate(zip(points, points[1:])):
+        L = sb - sa
+        # an end offset may reach past the first piece: each piece takes its part
+        r1 = min(max(ri - sa, 0.0), 0.95 * L)
+        r2 = min(max(rj - (f.length - sb), 0.0), 0.95 * L - r1)
+        lo, hi = max(face_i, sa) - sa, min(f.length - face_j, sb) - sa
+        if hi - lo < 1.0:
+            stations = np.array([])
+        elif f.kind == "column":
+            stations = np.linspace(lo, hi, COLUMN_STATIONS)
+        else:
+            stations = np.linspace(lo, hi, max(1, math.ceil((hi - lo) / STATION - 1e-6)) + 1)
+        mesh.pieces[f.name].append(len(mesh.elements))
+        mesh.elements.append(Element(
+            f.name, na, nb, L, R, material.E, material.Gs, section.area * mods.get("A", 1.0),
+            section.j * mods.get("J", 1.0), section.i33 * mods.get("I33", 1.0),
+            section.i22 * mods.get("I22", 1.0), section.shear_area * mods.get("V2", 1.0),
+            section.shear_area * mods.get("V3", 1.0), r1, r2,
+            f.release_i if k == 0 else "", f.release_j if k == len(points) - 2 else "", sa, stations))
+
+
+def _mesh_walls(b: Building, mesh: Mesh) -> None:
+    """Rectangular shells no larger than ``wall_mesh``, with a line of nodes at every joint
+    and wall end on the panel so that beams, columns and other walls connect."""
+    if not b.walls:
+        return
+    joints = np.array(mesh.xyz)
+    ends = np.array([(*p, z) for w in b.walls.values() for p in (w.a, w.b) for z in (w.z0, w.z1)])
+    points = np.vstack([joints, ends]) if len(joints) else ends
+    for w in b.walls.values():
+        a, d = np.array(w.a), np.subtract(w.b, w.a)
+        length = np.linalg.norm(d)
+        d = d / length
+        rel = points[:, :2] - a
+        t = rel @ d
+        on = (np.abs(rel[:, 0] * d[1] - rel[:, 1] * d[0]) <= TOL) & (t > -TOL) & (t < length + TOL) & (
+            points[:, 2] > w.z0 - TOL) & (points[:, 2] < w.z1 + TOL)
+        along = _divide([0.0, length, *t[on]], b.wall_mesh)
+        up = _divide([w.z0, w.z1, *points[on, 2]], b.wall_mesh)
+        grid = np.array([[mesh.node((*(a + d * s), z)) for s in along] for z in up])
+        mesh.wall_grid[w.name] = grid
+        for m in range(len(up) - 1):
+            for n in range(len(along) - 1):
+                mesh.shells.append(Shell(w.name, (int(grid[m, n]), int(grid[m, n + 1]),
+                                                  int(grid[m + 1, n + 1]), int(grid[m + 1, n]))))
+
+
+def _divide(values, largest: float) -> list[float]:
+    fixed = []
+    for v in sorted(values):
+        if not fixed or v - fixed[-1] > TOL:
+            fixed.append(float(v))
+    out = [fixed[0]]
+    for lo, hi in zip(fixed, fixed[1:]):
+        out += list(np.linspace(lo, hi, max(1, math.ceil((hi - lo) / largest - 1e-6)) + 1)[1:])
+    return out
