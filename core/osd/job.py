@@ -118,7 +118,7 @@ class Job:
 
     def building(self, sizes: dict[str, str] | None = None, log=print):
         from osd.loop.sizes import build_with
-        return build_with(self.model().build, self.sizes() if sizes is None else sizes, log)
+        return self._named(build_with(self.model().build, self.sizes() if sizes is None else sizes, log))
 
     def criteria(self) -> Criteria:
         return read_criteria(self.yaml("criteria.yaml"))
@@ -159,7 +159,7 @@ class Job:
                     out.append({"covers": f"{name} {key}", "reason": f"{key} = {value} to be confirmed" + (f" ({why})" if why else "")})
         return out
 
-    # ---- walls: the piers carry the names sdt gives the legs ----
+    # ---- walls: the piers carry the names sdt gives the legs, in every command: rho and the wall design read them ----
     def _named(self, building):
         if building.walls:
             from osd.loop.walls import label_legs

@@ -54,7 +54,7 @@ class OpenSeesBench(dl.Workbench):
 
         self._told = said
         self.building = build_with(self.build, self.sizes, once)
-        if self.settings.design_walls and self.building.walls:
+        if self.building.walls:                   # also without wall design: rho reads the piers
             label_legs(self.building)
         self.stale = True
 

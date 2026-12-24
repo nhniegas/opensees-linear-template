@@ -140,11 +140,13 @@ def etabs(job, a) -> int:
 
 
 def compare(job, a) -> int:
+    from osd.analysis.run import analyze as run_analysis
     from osd.etabs.compare import compare_with
     data = job.output / "etabs" / "etabs_cases.pkl"
     if not data.exists():
         raise JobError("No ETABS results yet: osd etabs --analyse")
-    return compare_with(job.analyse(log=say).analysis, data, job.output / "etabs", say)
+    # the ETABS model has the accidental torsion without Ax: the same loads here
+    return compare_with(run_analysis(job.building(log=say), job.criteria().settings, say), data, job.output / "etabs", say)
 
 
 def loop(job, a) -> int:
