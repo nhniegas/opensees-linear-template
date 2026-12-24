@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from osd.analysis.engine import Engine, Modes
+from osd.analysis.piers import Cut, cuts, pier_forces
 from osd.loads.gravity import PatternLoads
 from osd.loads.lateral import (Seismic, SeismicForces, Spectrum, Wind, cqc, cqc_matrix, nscp_spectrum,
                                seismic_floor_forces, static_forces, wind_steps)
@@ -27,6 +28,7 @@ class Case:
     step: int | None = None
     floor_forces: np.ndarray | None = None
     story: np.ndarray | None = None   # spectrum only: story (V along X, V along Y, T)
+    W: np.ndarray | None = None       # (wall cuts, 6): pier forces P V2 V3 T M2 M3
 
 
 @dataclass
@@ -60,6 +62,7 @@ class Analysis:
     scales: dict[str, float]
     station_index: np.ndarray         # element of each station
     station_x: np.ndarray             # distance from node I of the element
+    piers: list[Cut] = field(default_factory=list)
     seconds: float = 0.0
 
     def case(self, name: str, step: int | None = None) -> Case:
@@ -154,13 +157,19 @@ def analyze(b: Building, settings: Settings, log=lambda text: None) -> Analysis:
     engine.build()
 
     cases: list[Case] = []
+    piers = cuts(mesh)
     reactions = [np.zeros((len(mesh.xyz), 6))]
 
     def static(name, nodal, floor=None, pieces=None, step=None):
         U = engine.solve(nodal, floor)
+        shells = engine.shell_forces
+        if name in loads.shell_weight:                # the weight of a shell acts inside it, not on its joints
+            shells = shells.copy()
+            shells[:, :, 2] += loads.shell_weight[name][:, None] / 4
         total = engine.reactions()
         R, reactions[0] = total - reactions[0], total
-        case = Case(name, "LinStatic", U, recovery.forces(U, pieces), R, step, floor)
+        case = Case(name, "LinStatic", U, recovery.forces(U, pieces), R, step, floor,
+                    W=pier_forces(mesh, piers, shells))
         cases.append(case)
         return case
 
@@ -189,12 +198,12 @@ def analyze(b: Building, settings: Settings, log=lambda text: None) -> Analysis:
                 static(name, empty, floor, step=n + 1)
     scales = {}
     if settings.seismic and modes is not None and settings.spectra:
-        scales = _spectra(settings, engine, modes, recovery, statics, cases, static)
-    return Analysis(b, mesh, loads, engine, settings, cases, modes, statics, scales, recovery.index, recovery.x,
+        scales = _spectra(settings, engine, modes, recovery, statics, cases, static, piers)
+    return Analysis(b, mesh, loads, engine, settings, cases, modes, statics, scales, recovery.index, recovery.x, piers,
                     time.perf_counter() - start)
 
 
-def _spectra(settings, engine, modes, recovery, statics, cases, static) -> dict[str, float]:
+def _spectra(settings, engine, modes, recovery, statics, cases, static, piers) -> dict[str, float]:
     """Response spectrum cases: modes by CQC, then the accidental torsion added as absolute values."""
     s = settings.seismic
     periods, values = nscp_spectrum(s.ca, s.cv)
@@ -207,16 +216,20 @@ def _spectra(settings, engine, modes, recovery, statics, cases, static) -> dict[
     m = engine.mass_matrix
     inertia = modes.shapes[:, :, [0, 1, 5]] * m[None] * modes.omega2[:, None, None]   # force per unit amplitude
     levels = np.array([f.z for f in engine.floors])
-    twist = ([], [], [])                                            # response to a unit torque on each floor
+    twist = ([], [], [], [])                                            # response to a unit torque on each floor
     for k in range(len(engine.floors)):
         floor = np.zeros((len(engine.floors), 3))
         floor[k, 2] = 1e9
         c = static("torque", np.zeros((n, 6)), floor)
         cases.pop()
-        for store, value in zip(twist, (c.U, c.F, c.R)):
+        for store, value in zip(twist, (c.U, c.F, c.R, c.W)):
             store.append(value / 1e9)
     twist = tuple(np.array(x) for x in twist)
-    modal_R = np.array([engine.modal_reactions(shape, w) for shape, w in zip(modes.shapes, modes.omega2)])
+    modal_R, modal_W = [], []
+    for shape, w in zip(modes.shapes, modes.omega2):
+        modal_R.append(engine.modal_reactions(shape, w))
+        modal_W.append(pier_forces(engine.mesh, piers, engine.shell_forces))
+    modal_R, modal_W = np.array(modal_R), np.array(modal_W)
     for name, (direction, scale) in settings.spectra.items():
         column = 0 if direction == "X" else 1
         amplitude = modes.participation[:, column] * sa / modes.omega2  # for a scale of 1 mm/s2 per g
@@ -242,7 +255,7 @@ def _spectra(settings, engine, modes, recovery, statics, cases, static) -> dict[
         order = np.argsort(-levels)
         steps = np.zeros(len(levels))
         steps[order] = np.diff(story_torque[order], prepend=0.0)
-        tU, tF, tR = (np.abs(np.einsum("f,f...->...", steps, x)) for x in twist)
+        tU, tF, tR, tW = (np.abs(np.einsum("f,f...->...", steps, x)) for x in twist)
         story = np.zeros((len(levels), 3))
         for k, z in enumerate(levels):
             above = np.concatenate([engine.xyz[:, 2] >= z - 1.0, levels >= z - 1.0])
@@ -252,5 +265,6 @@ def _spectra(settings, engine, modes, recovery, statics, cases, static) -> dict[
             story[k] = cqc(np.stack([fx.sum(1), fy.sum(1), t], axis=1), rho) * scale
             story[k, 2] += story_torque[k]
         R = cqc(modal_R * amplitude[:, None, None], rho) * scale
-        cases.append(Case(name, "LinRespSpec", U + tU, F + tF, R + tR, None, steps, story))
+        cases.append(Case(name, "LinRespSpec", U + tU, F + tF, R + tR, None, steps, story,
+                          cqc(modal_W * amplitude[:, None, None], rho) * scale + tW))
     return out

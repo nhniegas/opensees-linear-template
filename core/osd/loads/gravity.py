@@ -23,6 +23,7 @@ class PatternLoads:
         self.lumped: dict[str, np.ndarray] = {}      # vertical load of each pattern as mass sees it
         self.weights: dict[str, np.ndarray] = {}
         self._own: list[tuple] = []
+        self.shell_weight: dict[str, np.ndarray] = {}
         dead = [p.name for p in b.patterns.values() if p.self_weight]
         for name in dead:
             self._self_weight(name, b.patterns[name].self_weight)
@@ -100,7 +101,28 @@ class PatternLoads:
         for name, factor in source.items():
             out += factor * (self.lumped[name] + self.weights.get(name, 0.0)
                              - self.direct.get(name, np.zeros((len(out), 6)))[:, 2])
-        return np.maximum(out, 0.0) / G
+        return self._to_stories(np.maximum(out, 0.0)) / G
+
+    def _to_stories(self, load: np.ndarray) -> np.ndarray:
+        """Wall joints between two stories give their mass to the joints above and below."""
+        out = load.copy()
+        z = np.array(self.mesh.xyz)[:, 2]
+        b = self.mesh.building
+        levels = np.array([b.base, *[s.elevation for s in b.stories]])
+        done = set()
+        for grid in self.mesh.wall_grid.values():
+            floor = [int(np.abs(levels - z[n]).min() < 1.0) for n in grid[:, 0]]
+            at = [k for k, f in enumerate(floor) if f]
+            for low, high in zip(at, at[1:]):
+                for k in range(low + 1, high):
+                    share = (z[grid[k, 0]] - z[grid[low, 0]]) / (z[grid[high, 0]] - z[grid[low, 0]])
+                    for c, n in enumerate(grid[k]):
+                        if n not in done:
+                            done.add(n)
+                            out[grid[low, c]] += (1 - share) * load[n]
+                            out[grid[high, c]] += share * load[n]
+                            out[n] = 0.0
+        return out
 
     def _self_weight(self, pattern: str, factor: float) -> None:
         b = self.mesh.building
@@ -115,13 +137,14 @@ class PatternLoads:
             weights = self.weights.setdefault(pattern, np.zeros(len(self.mesh.xyz)))
             weights[self.mesh.elements[ks[0]].ni] += half
             weights[self.mesh.elements[ks[-1]].nj] += half
-        for shell in self.mesh.shells:
+        for k, shell in enumerate(self.mesh.shells):
             wall = b.walls[shell.wall]
             p = np.array([self.mesh.xyz[n] for n in shell.nodes])
             area = np.linalg.norm(p[1] - p[0]) * np.linalg.norm(p[3] - p[0])
             weight = factor * area * wall.thickness * b.materials[wall.material].weight
             for n in shell.nodes:
                 self._direct(pattern)[n, 2] -= weight / 4
+            self.shell_weight.setdefault(pattern, np.zeros(len(self.mesh.shells)))[k] = weight
 
     def _finish(self, pattern: str) -> None:
         nodal = np.array(self.direct.get(pattern, np.zeros((len(self.mesh.xyz), 6))), dtype=float)

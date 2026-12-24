@@ -16,7 +16,7 @@ Story Stiffness|Pier Forces|Pier Section Properties|Modal Periods And Frequencie
 Modal Participating Mass Ratios|Response Spectrum Modal Info|Functions - Response Spectrum - UBC 97
 Functions - Response Spectrum - User Defined|Frame Assignments - Section Properties
 Frame Assignments - Insertion Point|Frame Assignments - End Length Offsets|Frame Assignments - Local Axes
-Element Forces - Beams|Element Forces - Columns
+Element Forces - Beams|Element Forces - Columns|Objects and Elements - Shells
 """.strip().replace("\n", "|").split("|")
 
 

@@ -30,6 +30,7 @@ class Mesh:
     shells: list[Shell] = field(default_factory=list)
     pieces: dict[str, list[int]] = field(default_factory=dict)      # frame -> its elements in order
     offsets: dict[str, tuple[float, float]] = field(default_factory=dict)
+    supports: dict[int, tuple[str, ...]] = field(default_factory=dict)    # node -> held directions
     wall_grid: dict[str, np.ndarray] = field(default_factory=dict)  # wall -> node numbers [level, along]
     _index: dict = field(default_factory=dict)
 
@@ -132,6 +133,14 @@ def build_mesh(b: Building) -> Mesh:
                 if t is not None:
                     cuts[n] = t
         _split(b, mesh, f, sorted(cuts.items(), key=lambda c: c[1]))
+    for point, dofs in b.supports.items():
+        mesh.supports[mesh.node(point)] = tuple(dofs.split())
+    for grid in mesh.wall_grid.values():          # the edge between two supported corners is held too
+        for row in grid:
+            ends = [mesh.supports.get(int(n)) for n in (row[0], row[-1])]
+            if all(ends):
+                for n in row[1:-1]:
+                    mesh.supports.setdefault(int(n), tuple(d for d in ends[0] if d in ends[1]))
     return mesh
 
 

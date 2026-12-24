@@ -84,6 +84,27 @@ def member_report(ours: pd.DataFrame, ref: pd.DataFrame, show: int = 12) -> pd.D
     return r
 
 
+def pier_report(a, d) -> None:
+    """Pier forces: the difference over the largest force of that pier and case."""
+    t = d["Pier Forces"].copy()
+    t["step"] = pd.to_numeric(t["StepNumber"], errors="coerce").fillna(0).astype(int)
+    t = t[t["CaseType"].isin(["LinStatic", "LinRespSpec"])].rename(columns={"OutputCase": "case"})
+    for c in FORCES:
+        t[c] = pd.to_numeric(t[c])
+    rows = [{"case": c.name, "step": c.step or 0, "Story": k.story, "Pier": k.pier, "Location": k.location,
+             **dict(zip(FORCES, c.W[n]))} for c in a.cases for n, k in enumerate(a.piers)]
+    m = t.merge(pd.DataFrame(rows), on=["case", "step", "Story", "Pier", "Location"], suffixes=("", "_o"))
+    print(f"piers: ETABS {len(t)} rows, matched {len(m)}")
+    out = {}
+    for f in ("P", "V2", "M3"):
+        g = m.assign(d=(m[f] - m[f + "_o"]).abs(), a=m[f].abs()).groupby(["case", "step", "Pier"])[["d", "a"]].max()
+        g = g[g["a"] > 0.05 * g.groupby(level=["case", "step"])["a"].transform("max")]
+        out[f] = (100 * g["d"] / g["a"]).groupby(level="case").max()
+    print("largest pier difference, %\n", pd.DataFrame(out).round(2).to_string())
+    q = m[(m.case.isin(["SELFWEIGHT", "EQXPE", "EQYPE"]))]
+    print(q[["case", "Story", "Pier", "Location", "P", "P_o", "V2", "V2_o", "M3", "M3_o"]].round(0).to_string())
+
+
 def main(name: str) -> None:
     folder = HERE / name
     from osd.analysis.run import analyze
@@ -91,6 +112,12 @@ def main(name: str) -> None:
     a = analyze(module.build(), module.settings(), print)
     print(f"analysed in {a.seconds:.1f} s")
     d = pickle.load(open(folder / "reference" / "etabs_cases.pkl", "rb"))
+    rs = d["Load Case Definitions - Response Spectrum"].set_index("Name")["TransAccSF"].astype(float)
+    for c in a.cases:                       # compare the spectrum cases at the scale ETABS ran them with
+        if c.kind == "LinRespSpec":
+            k = rs[c.name] / a.scales[c.name]
+            c.F, c.W, c.R, c.story, c.U = c.F * k, c.W * k, c.R * k, c.story * k, c.U * k
+            a.scales[c.name] = rs[c.name]
     s = d["Mass Summary by Diaphragm"].set_index("Story")
     for f in a.engine.floors:
         r = s.loc[f.story].astype(object)
@@ -109,6 +136,8 @@ def main(name: str) -> None:
             print(f"{c.name:15}    story V", np.round(c.story[0], 0), "/", r.iloc[0].FX, r.iloc[0].FY, r.iloc[0].MZ,
                   " scale", round(a.scales[c.name], 2))
     member_report(force_table(a), etabs_table(d))
+    if a.piers and "Pier Forces" in d:
+        pier_report(a, d)
 
 
 if __name__ == "__main__":

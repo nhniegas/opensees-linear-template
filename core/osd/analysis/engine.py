@@ -50,6 +50,9 @@ class Modes:
 
 
 class Engine:
+    # of the OpenSees shells, ASDShellQ4 is the closest to the ETABS one (benchmark wall1)
+    shell_element = "ASDShellQ4"
+    anchor = 20.0                                # stiffness of the beam anchorage in a wall, times the beam EI
     sections = 1_000_000                         # member section tags start here, clear of the walls
 
     def __init__(self, mesh: Mesh, mass: np.ndarray):
@@ -97,15 +100,15 @@ class Engine:
                 m = float(self.node_mass[n])
                 ops.mass(n + 1, m, m, 0.0, 0.0, 0.0, 0.0)
         self.fixed = np.zeros((len(self.xyz), 6), bool)
-        for point, dofs in self.b.supports.items():
-            flags = [int(d in dofs.split()) for d in ("UX", "UY", "UZ", "RX", "RY", "RZ")]
-            n = self.mesh.node(point)
+        for n, dofs in self.mesh.supports.items():
+            flags = [int(d in dofs) for d in ("UX", "UY", "UZ", "RX", "RY", "RZ")]
             self.fixed[n] = flags
             ops.fix(n + 1, *flags)
         self.transf = 0
         for k, e in enumerate(self.mesh.elements):
             self._member(k + 1, e)
         self._shells(len(self.mesh.elements) + 1)
+        self._anchors()
         for floor in self.floors:
             tag = floor.master + 1
             ops.node(tag, floor.x, floor.y, floor.z)
@@ -125,6 +128,7 @@ class Engine:
         ops.analysis("Static", "-noWarnings")
         self.built, self.solved = True, 0
         self.last = np.zeros((len(self.xyz) + len(self.floors), 6))
+        self.shell_forces = self.last_shell = np.zeros((len(self.mesh.shells), 4, 6))
 
     def _member(self, tag: int, e) -> None:
         self.transf += 1
@@ -168,24 +172,55 @@ class Engine:
                 s = len(sections) + 1
                 sections[key] = s
                 self._shell_section(s, mat, wall.thickness, m)
-            ops.element("ShellDKGQ", tag + k, *(n + 1 for n in shell.nodes), sections[key])
+            ops.element(self.shell_element, tag + k, *(n + 1 for n in shell.nodes), sections[key])
             self.shell_tags[k] = tag + k
+
+    def _anchors(self) -> None:
+        """A beam that frames into a wall in its plane is anchored in it: a stiff member without axial
+        stiffness from the beam end to the next wall joint turns the beam end with the wall panel.
+        (The drilling stiffness of the shells alone lets the beam end turn almost freely.)"""
+        links = {}
+        beams = [e for e in self.mesh.elements if abs(e.R[0, 2]) < 0.1]
+        ends = [(n, e) for e in beams for n in (e.ni, e.nj)]
+        for grid in self.mesh.wall_grid.values():
+            place = {int(n): (k, c) for (k, c), n in np.ndenumerate(grid)}
+            d = self.xyz[grid[0, -1]] - self.xyz[grid[0, 0]]
+            d = d / np.linalg.norm(d)
+            for n, e in ends:
+                if n in place and abs(e.R[0] @ d) > 0.5:
+                    k, c = place[n]
+                    for side in (c - 1, c + 1):
+                        if 0 <= side < grid.shape[1]:
+                            links[n, int(grid[k, side])] = e
+        first = 2_000_000
+        for k, ((n, m), e) in enumerate(sorted(links.items(), key=lambda v: v[0])):
+            axis = self.xyz[m] - self.xyz[n]
+            length = np.linalg.norm(axis)
+            normal = np.cross(axis / length, [0, 0, 1.0])       # bending in the plane of the wall
+            self.transf += 1
+            ops.geomTransf("Linear", self.transf, *normal.tolist())
+            ops.element("elasticBeamColumn", first + k, n + 1, m + 1, 1.0, 1.0, 1.0, 1.0, 1.0,
+                        self.anchor * e.E * e.I33, self.transf, "-releasez", 2, "-releasey", 0)
 
     @staticmethod
     def _shell_section(s: int, mat, t: float, m: dict) -> None:
-        """In-plane stiffness by direction (f11, f22, f12); plate stiffness from m22."""
-        f1, f2, f12 = (m.get(k, 1.0) for k in ("f11", "f22", "f12"))
-        plate = m.get("m22", 1.0)
-        if f1 == f2 == f12:
-            ops.section("ElasticMembranePlateSection", s, mat.E * f2, mat.nu, t, 0.0, plate / f2)
-            return
-        # ETABS scales the entries of D = E/(1-nu2) [1 nu; nu 1]: f11 on the first, f22 on the second
-        nu12 = mat.nu * np.sqrt(f1 * f2) / f2       # nu12 E2 = nu21 E1
-        nu21 = mat.nu * np.sqrt(f1 * f2) / f1
-        ops.nDMaterial("ElasticOrthotropicPlaneStress", 10 * s, mat.E * f1, mat.E * f2, nu12, nu21, mat.Gs * f12, 0.0)
-        ops.nDMaterial("PlateFromPlaneStress", 10 * s + 1, 10 * s, mat.Gs)
-        # five layers whose outer ones are thinned would change the plate; its stiffness follows f here
-        ops.section("LayeredShell", s, 5, *(v for _ in range(5) for v in (10 * s + 1, t / 5)))
+        """A wall section with the six ETABS modifiers, in three equal layers.
+
+        OpenSees counts a layer at its middle, so the core gives only in-plane stiffness and the
+        outer layers all of the bending: outer = 1.125 m, core = 3 f - 2.25 m, for each of the two
+        directions and the shear. (nDMaterial ElasticOrthotropicPlaneStress with
+        PlateFromPlaneStress crashes OpenSees 3.8; ElasticOrthotropic in LayeredShell works.)"""
+        pairs = [(m.get(f, 1.0), m.get(b, 1.0)) for f, b in (("f11", "m11"), ("f22", "m22"), ("f12", "m12"))]
+        layers = []
+        for k, layer in enumerate(("outer", "core")):
+            e1, e2, g = (max(1.125 * b if layer == "outer" else 3 * f - 2.25 * b, 1e-4) for f, b in pairs)
+            nu = mat.nu * np.sqrt(e1 / e2)
+            tag = 10 * s + k
+            ops.nDMaterial("ElasticOrthotropic", tag, mat.E * e1, mat.E * e2, mat.E * e2, nu, 0.0, 0.0,
+                           mat.Gs * g, mat.Gs, mat.Gs)
+            layers.append(tag)
+        outer, core = layers
+        ops.section("LayeredShell", s, 3, outer, t / 3, core, t / 3, outer, t / 3)
 
     # ---- solutions ----
     def solve(self, forces: np.ndarray, floor_forces: np.ndarray | None = None) -> np.ndarray:
@@ -206,16 +241,24 @@ class Engine:
                                f"(osd check). Log: {self.log}")
         total = np.array([ops.nodeDisp(n + 1) for n in range(len(self.last))])
         out, self.last = total - self.last, total
+        if self.shell_tags:                      # nodal forces of the shells, (shells, 4, 6)
+            now = np.array([ops.eleForce(t) for t in self.shell_tags.values()]).reshape(-1, 4, 6)
+            self.shell_forces, self.last_shell = now - self.last_shell, now
         return out
 
     def modes(self, count: int = 12) -> Modes:
         if not self.built:
             self.build()
-        limit = 3 * len(self.floors) + 2 * int((self.node_mass > 0).sum())
-        count = min(count, max(limit - 1, 1))
-        values = np.array(ops.eigen("-genBandArpack", count))
-        shapes = np.array([[ops.nodeEigenvector(n + 1, k + 1) for n in range(len(self.last))]
-                           for k in range(count)])
+        on = np.concatenate([f.nodes for f in self.floors]) if self.floors else np.array([], int)
+        loose = [(n, d) for n in range(len(self.xyz)) if self.node_mass[n] > 0 and n not in set(on.tolist())
+                 for d in (0, 1) if not self.fixed[n, d]]
+        limit = 3 * len(self.floors) + len(loose)
+        if count >= limit - 1:
+            values, shapes = self._modes_by_flexibility(min(count, limit), loose)
+        else:
+            values = np.array(ops.eigen("-genBandArpack", count))
+            shapes = np.array([[ops.nodeEigenvector(n + 1, k + 1) for n in range(len(self.last))]
+                               for k in range(count)])
         m = np.zeros((len(self.last), 3))                    # X, Y mass and rotational inertia
         on_floor = np.concatenate([f.nodes for f in self.floors]) if self.floors else np.array([], int)
         m[:len(self.xyz), 0] = m[:len(self.xyz), 1] = self.node_mass
@@ -234,6 +277,28 @@ class Engine:
         full = self.node_mass.sum()                          # ETABS counts the mass on supports too
         total = np.array([full, full, max(m[:, 2].sum(), 1e-9)])
         return Modes(values, shapes, part, total)
+
+    def _modes_by_flexibility(self, count: int, loose) -> tuple[np.ndarray, np.ndarray]:
+        """All the modes of a model with few masses (ARPACK cannot return the last ones): the
+        displacements under a unit force on each mass give the flexibility, a small exact problem."""
+        dofs = [(f.master, d, m) for f in self.floors for d, m in ((0, f.mass), (1, f.mass), (5, f.inertia))]
+        dofs += [(n, d, self.node_mass[n]) for n, d in loose]
+        n = len(self.xyz)
+        response = []
+        for node, d, _ in dofs:
+            load = np.zeros((len(self.last), 6))
+            load[node, d] = 1e6
+            response.append(self.solve(load[:n], load[n:][:, [0, 1, 5]]) / 1e6)
+        response = np.array(response)
+        nodes, dirs, mass = (np.array(v) for v in zip(*dofs))
+        root = np.sqrt(mass)
+        flex = response[:, nodes, dirs]
+        inverse, vectors = np.linalg.eigh((flex + flex.T) / 2 * np.outer(root, root))
+        order = np.argsort(inverse)[::-1][:count]
+        values = 1.0 / inverse[order]
+        shapes = np.array([np.einsum("d,dnj->nj", vectors[:, k] * root, response) * w
+                           for k, w in zip(order, values)])
+        return values, shapes
 
     # ---- P-Delta ----
     def set_pdelta(self, loads: np.ndarray, forces_of, tolerance: float = 1e-3, most: int = 6) -> int:
