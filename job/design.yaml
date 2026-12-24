@@ -1,0 +1,9 @@
+# What sdt asks for in its design windows. Bars and covers in mm.
+smrf: true
+gravity_combo: "ULS 101 1.2 DL + 1.6 LL + 0.5 Lr"
+seismic: Both           # Static, Spectrum or Both in the design combinations
+beam_bars: {dm: 25, ds: 12, dw: 12, fyw: 414, cc: 40}
+column_bars: {dmain: 25, dties: 12, cover: 40}
+long_limit: 480         # long-term deflection limit, L / this
+reduce_live: true
+pattern_factor: 0.75

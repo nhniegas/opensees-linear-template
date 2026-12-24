@@ -1,0 +1,22 @@
+# Design criteria of this job. NSCP 2015 governs. Values marked HOLD are not confirmed yet.
+seismic:
+  ca: 0.44              # HOLD - NSCP Table 208-7
+  cv: 0.768             # HOLD - NSCP Table 208-8
+  r: 8.5                # NSCP Table 208-11A, special concrete moment frame
+  importance: 1.0       # NSCP Table 208-1
+  ct: 0.0731            # NSCP 208.5.2.2 Method A
+  zone_factor: 0.4      # NSCP 208.4.4.1
+  nv: 1.2               # HOLD - NSCP Table 208-5
+  # bottom: GF          # story the seismic height starts from; the base when left out
+wind:
+  speed_kph: 240        # HOLD - NSCP Figure 207A.5-1
+  exposure: B
+  # parapet: 1000       # mm
+system: C1              # row of NSCP Table 208-11A (key in core/sdt/design/criteria/code_config.py)
+rho: auto               # redundancy factor: auto calculates it (NSCP 208.6.1), or a number
+spectrum_ratio: auto    # of the static base shear: 1.0, or 0.9 when the structure is regular (NSCP 208.5.3.5.4)
+judged_regular: false   # true only when the engineer has judged the types the program cannot check
+modes: 9                # at least 90 % of the mass each way (NSCP 208.5.3.5.2)
+drift:
+  reference: corners    # corners, or center (of mass)
+  wind_denominator: 400

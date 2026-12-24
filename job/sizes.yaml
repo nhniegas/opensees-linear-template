@@ -1,0 +1,2 @@
+# Section of each member: "name: SECTION". Members not listed keep the size in model.py.
+# `osd accept-sizes` writes the sizes that `osd loop` proposed.

@@ -358,8 +358,8 @@ _TABLES = {
     "Frame Assignments - Insertion Point": lambda t: t._by_frame(
         lambda f: {"CardinalPt": CARDINAL.get(f.cardinal, str(f.cardinal)), "Mirror2": "No", "Mirror3": "No",
                    "NoTransform": "Yes"}),
-    "Frame Assignments - Local Axes": lambda t: (lambda v: v[v["Angle"] != 0].reset_index(drop=True))(
-        t._by_frame(lambda f: {"Angle": f.angle})),
+    # ETABS lists only turned frames; sdt 0.21.2 stops on an empty table, so all are listed here
+    "Frame Assignments - Local Axes": lambda t: t._by_frame(lambda f: {"Angle": f.angle}),
     "Frame Assignments - Releases and Partial Fixity": lambda t: (
         lambda v: v[(v[["M3I", "M3J", "M2I", "M2J"]] == "Yes").any(axis=1)].reset_index(drop=True))(
         t._by_frame(lambda f: {f"{m}{e}": "Yes" if m in r.split() else "No" for e, r in

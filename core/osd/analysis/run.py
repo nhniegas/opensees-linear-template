@@ -31,6 +31,7 @@ class Case:
     story: np.ndarray | None = None   # spectrum only: story (V along X, V along Y, T)
     W: np.ndarray | None = None       # (wall cuts, 6): pier forces P V2 V3 T M2 M3
     D: np.ndarray | None = None       # (joints with one below, 2): story drift over height in X and Y
+    base: np.ndarray | None = None    # spectrum only: base shear along X and Y
 
 
 @dataclass
@@ -291,5 +292,6 @@ def _spectra(settings, engine, modes, recovery, statics, cases, static, piers, d
         R = cqc(modal_R * amplitude[:, None, None], rho) * scale
         cases.append(Case(name, "LinRespSpec", U + tU, F + tF, R + tR, None, steps, story,
                           cqc(modal_W * amplitude[:, None, None], rho) * scale + tW,
-                          cqc(modal_D * amplitude[:, None, None], rho) * scale + tD))
+                          cqc(modal_D * amplitude[:, None, None], rho) * scale + tD,
+                          base=cqc(shear[:, :2], rho) * scale))
     return out
