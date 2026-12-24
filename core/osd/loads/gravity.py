@@ -30,6 +30,8 @@ class PatternLoads:
         strips, self.warnings = slab_strips(b)
         self.strips = strips
         for slab in b.slabs.values():
+            if slab.opening:
+                continue
             loads = dict(slab.loads)
             for name in dead:
                 loads[name] = loads.get(name, 0.0) + (b.patterns[name].self_weight * slab.thickness

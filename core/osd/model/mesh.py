@@ -12,6 +12,7 @@ from osd.model.building import Building, Frame
 from osd.model.member import Element, axes
 
 TOL = 1.0            # mm: joints closer than this are one
+LINE_TOL = 3.0       # mm: a joint this close to the line of a beam is on it (ETABS: 2.9 joined, 6.0 not)
 STATION = 500.0      # largest distance between output stations of a beam
 COLUMN_STATIONS = 3
 
@@ -66,16 +67,15 @@ def _end_offsets(b: Building, mesh: Mesh, at_node: dict) -> None:
             if f.kind == "beam":
                 d = (other[0] - end[0], other[1] - end[1])
                 for g in here:
-                    if g.kind == "column":
+                    if g.kind == "column" and math.dist(g.j, end) <= TOL:   # none for a column planted on it (ETABS)
                         offset = max(offset, _column_reach(b.sections[g.section], g.angle, d))
             elif end is f.j:
                 for g in here:
                     if g.kind == "beam":                 # a beam askew to the column counts less (ETABS)
                         turn = math.degrees(math.atan2(g.j[1] - g.i[1], g.j[0] - g.i[0])) - f.angle
                         askew = math.radians((turn + 45.0) % 90.0 - 45.0)
-                        round_column = b.sections[f.section].circular
                         offset = max(offset, b.sections[g.section].depth * (
-                            1.0 if round_column else math.cos(askew) ** 2))
+                            math.cos(askew) ** 2))
             ends.append(offset)
         mesh.offsets[f.name] = (ends[0], ends[1])
 
@@ -122,7 +122,7 @@ def build_mesh(b: Building) -> Mesh:
             rel = level_xy[z] - a
             t = rel @ d
             off = np.abs(rel[:, 0] * d[1] - rel[:, 1] * d[0])
-            for k in np.nonzero((off <= TOL) & (t > TOL) & (t < f.length - TOL))[0]:
+            for k in np.nonzero((off <= LINE_TOL) & (t > LINE_TOL) & (t < f.length - LINE_TOL))[0]:
                 cuts[by_level[z][k]] = float(t[k])
             for p in crossings.get(f.name, ()):
                 n = mesh.node(p)
@@ -142,6 +142,32 @@ def build_mesh(b: Building) -> Mesh:
                 for n in row[1:-1]:
                     mesh.supports.setdefault(int(n), tuple(d for d in ends[0] if d in ends[1]))
     return mesh
+
+
+def near_misses(b: Building, reach: float = 80.0) -> list[tuple[float, str, str]]:
+    """Beam ends that stop within ``reach`` mm of another beam of their level without touching it:
+    (gap in mm, beam, other beam). They are not connected, here or in ETABS; most are drafting slips."""
+    beams = [f for f in b.frames.values() if f.kind == "beam"]
+    if not beams:
+        return []
+    P = np.array([f.i for f in beams], float)
+    D = np.array([f.j for f in beams], float) - P
+    length = np.linalg.norm(D, axis=1)
+    joined = Mesh(b)
+    ends = [(joined.node(f.i), joined.node(f.j)) for f in beams]
+    crossings = _crossings(b)
+    out = []
+    for f, nodes in zip(beams, ends):
+        for p, n in zip((f.i, f.j), nodes):
+            if any(math.dist(p, q) < reach for q in crossings.get(f.name, ())):
+                continue                                  # it overshoots the other beam, which joins them
+            t = np.clip(((p - P) * D).sum(1) / length, 0.0, length)
+            gap = np.linalg.norm(P + (t / length)[:, None] * D - p, axis=1)
+            inside = (t > LINE_TOL) & (t < length - LINE_TOL)
+            for k in np.nonzero((gap <= reach) & (gap > np.where(inside, LINE_TOL, TOL)))[0]:
+                if n not in ends[k] and beams[k] is not f:
+                    out.append((round(float(gap[k]), 1), f.name, beams[k].name))
+    return sorted(set(out))
 
 
 def _crossings(b: Building) -> dict[str, list]:
@@ -188,7 +214,7 @@ def _split(b: Building, mesh: Mesh, f: Frame, cuts) -> None:
         elif f.kind == "column":
             stations = np.linspace(lo, hi, COLUMN_STATIONS)
         else:
-            stations = np.linspace(lo, hi, max(1, math.ceil((hi - lo) / STATION - 1e-6)) + 1)
+            stations = np.linspace(lo, hi, max(1, math.ceil((hi - lo) / STATION - 0.01)) + 1)
         mesh.pieces[f.name].append(len(mesh.elements))
         mesh.elements.append(Element(
             f.name, na, nb, L, R, material.E, material.Gs, section.area * mods.get("A", 1.0),

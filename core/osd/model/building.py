@@ -169,6 +169,7 @@ class Building:
         self.point_loads: list[PointLoad] = []
         self.supports: dict[tuple[float, float, float], str] = {}
         self.diaphragms: dict[str, str] = {}           # story -> diaphragm name (rigid)
+        self.loose_joints = False                      # True: only joints on a slab belong to the diaphragm
         self.mass_source: dict[str, float] = {}
         self.pdelta: dict[str, float] = {}
         self.wall_mesh = 1250.0
@@ -253,6 +254,8 @@ class Building:
         return self.slabs[name]
 
     def rigid_diaphragm(self, *stories: str, name: str = "D1") -> None:
+        """Every joint of these levels moves with the floor. With ``loose_joints`` only those on a
+        slab do, as in ETABS when the diaphragm is assigned to the floor objects."""
         for story in stories:
             self.diaphragms[story] = name
 

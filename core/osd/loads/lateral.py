@@ -29,7 +29,8 @@ class Seismic:
     nv: float = 1.0
     eccentricity: float = 0.05
     bottom: str = ""
-    top: str = ""
+    top: str = ""                    # the story hn is measured to; the highest floor when empty
+    period_cap: float | None = None  # Method B limit over TA; NSCP 208.5.2.2: 1.3 in zone 4, 1.4 elsewhere
 
 
 @dataclass
@@ -42,6 +43,7 @@ class SeismicForces:
     base_shear: float
     ft: float
     floors: np.ndarray               # force at each diaphragm
+    loose: np.ndarray = field(default_factory=lambda: np.zeros(0))   # force at each joint outside them
 
 
 def base_coefficient(s: Seismic, period: float) -> float:
@@ -58,24 +60,28 @@ def method_a(s: Seismic, height: float) -> float:
 
 
 def static_forces(s: Seismic, direction: str, computed: float, floors, base: float, capped: bool = True,
-                  extra: float = 0.0) -> SeismicForces:
+                  top: float | None = None, loose=None) -> SeismicForces:
     """``computed``: the modal period in this direction. ``capped``: limit it to 1.3 TA in zone 4,
-    1.4 TA elsewhere (strength); drift may use the computed period (NSCP 208.6.5).
-    ``extra``: seismic weight above ``base`` that is not on a diaphragm, N."""
-    height = np.array([f.z - base for f in floors])
+    1.4 TA elsewhere (strength); drift may use the computed period (NSCP 208.6.5.2). ``top``: the
+    elevation hn is measured to. ``loose``: (elevations, masses) of the joints that are on no
+    diaphragm; each takes the force of its share of the weight of its level."""
+    zs, masses = loose if loose is not None else (np.zeros(0), np.zeros(0))
+    height = np.concatenate([[f.z for f in floors], zs]) - base
     active = height > 1.0
-    weight = np.array([f.mass * G for f in floors]) * active
-    ta = method_a(s, height.max())
-    limit = (1.3 if s.zone_factor >= ZONE4 - 1e-9 else 1.4) * ta
+    weight = np.concatenate([[f.mass * G for f in floors], masses * G]) * active
+    ta = method_a(s, height.max() if top is None else top - base)
+    limit = (s.period_cap or (1.3 if s.zone_factor >= ZONE4 - 1e-9 else 1.4)) * ta
     period = min(computed, limit) if capped else computed
     c = base_coefficient(s, period)
-    total = float(weight.sum()) + extra
+    total = float(weight.sum())
     shear = c * total
     ft = 0.0 if period <= 0.7 else min(0.07 * period * shear, 0.25 * shear)
     share = weight * height * active
     force = (shear - ft) * share / share.sum()
-    force[int(np.argmax(height))] += ft
-    return SeismicForces(direction, period, ta, c, total, shear, ft, force)
+    crown = weight * (height > height[weight > 0].max() - 1.0)      # Ft goes to the highest level with mass
+    force += ft * crown / crown.sum()
+    n = len(floors)
+    return SeismicForces(direction, period, ta, c, total, shear, ft, force[:n], force[n:])
 
 
 def seismic_floor_forces(forces: SeismicForces, floors, eccentricity: float, amplify=None) -> np.ndarray:
@@ -103,6 +109,7 @@ class Wind:
     bottom: str = ""
     top: str = ""
     parapet: float = 0.0
+    drop_undiaphragmed: bool = False # as ETABS: wind reaching a story without a diaphragm is lost
     same_leeward: bool = True        # as ETABS: Cases 3 and 4 use one leeward Cp for both directions
 
 
@@ -121,31 +128,57 @@ def leeward_cp(length: float, breadth: float) -> float:
     return float(np.interp(length / breadth, [1, 2, 4], [0.5, 0.3, 0.2]))
 
 
-def wind_story_forces(w: Wind, floors, base: float, breadth, cp: float) -> np.ndarray:
-    """Force at each floor for a unit of ``breadth`` per floor. Pressure between two levels goes to
-    them as to the ends of a simple beam."""
-    levels = np.array([base, *[f.z for f in floors]])
-    out = np.zeros(len(levels))
-    suction = cp * velocity_pressure(w, levels[-1] - base)
+def wind_story_forces(w: Wind, floors, base: float, breadth, cp, stories=()) -> np.ndarray:
+    """Force at each floor. Pressure between two levels goes to them as to the ends of a simple beam.
+
+    ``breadth`` and ``cp`` (leeward) are those of each floor. Wind above the last floor (up to
+    ``Wind.top``, and the parapet) goes to that floor. With ``Wind.drop_undiaphragmed`` the levels are
+    all the ``stories`` and what reaches one without a diaphragm is lost: ETABS does that."""
+    z_floor = np.array([f.z for f in floors])
+    top = max(w_top(w, stories), z_floor[-1])
+    if w.drop_undiaphragmed:
+        levels = np.array([base, *sorted(z for z, _ in stories if base + 1.0 < z <= top + 1.0)])
+    else:
+        levels = np.array([base, *z_floor])
+        if top > z_floor[-1] + 1.0:
+            levels = np.append(levels, top)
+    ql = velocity_pressure(w, top - base)
+    out = np.zeros(len(floors))
     x, weight = np.polynomial.legendre.leggauss(8)
-    for k in range(len(levels) - 1):
-        lo, hi = levels[k], levels[k + 1]
-        breaks = [lo, hi]
-        knee = base + 15 * 304.8               # Kz is constant below 15 ft
-        if lo < knee < hi:
-            breaks = [lo, knee, hi]
+    knee = base + 15 * 304.8                   # Kz is constant below 15 ft
+
+    def add(level: float, windward: float, height: float) -> None:
+        """Pressure sums that reach one level: given to its floor, or to the last floor below it."""
+        k = int(np.argmin(np.abs(z_floor - level)))
+        if abs(z_floor[k] - level) > 1.0:
+            if w.drop_undiaphragmed or level < z_floor[0]:
+                return
+            k = len(floors) - 1
+        out[k] += w.gust * breadth[k] * (w.windward * windward + cp[k] * ql * height)
+
+    for lo, hi in zip(levels, levels[1:]):
+        breaks = [lo, knee, hi] if lo < knee < hi else [lo, hi]
+        up = total = 0.0
         for a, b in zip(breaks, breaks[1:]):
             z = (a + b) / 2 + (b - a) / 2 * x
-            p = (w.windward * velocity_pressure(w, z - base) + suction) * weight * (b - a) / 2 * w.gust * breadth[k]
-            up = float(np.sum(p * (z - lo) / (hi - lo)))
-            out[k + 1] += up
-            out[k] += float(p.sum()) - up
-    return out[1:]
+            q = velocity_pressure(w, z - base) * weight * (b - a) / 2
+            total += float(q.sum())
+            up += float(np.sum(q * (z - lo) / (hi - lo)))
+        add(hi, up, (hi - lo) / 2)
+        add(lo, total - up, (hi - lo) / 2)
+    if w.parapet and not w.drop_undiaphragmed:
+        # ASCE 7-10 27.4.5: GCpn +1.5 windward and -1.0 leeward at the top of the parapet
+        out[-1] += 2.5 * velocity_pressure(w, top + w.parapet - base) * w.parapet * breadth[-1]
+    return out
 
 
-def wind_steps(w: Wind, floors, base: float) -> list[tuple[str, np.ndarray]]:
+def w_top(w: Wind, stories) -> float:
+    return next((z for z, name in stories if name == w.top), -math.inf)
+
+
+def wind_steps(w: Wind, floors, base: float, stories=()) -> list[tuple[str, np.ndarray]]:
     """The twelve load steps of ETABS "Create All" (ASCE 7-10 Figure 27.4-8 Cases 1 to 4):
-    (description, (floors, 3) forces about the centres of mass)."""
+    (description, (floors, 3) forces about the centres of mass). ``stories``: (elevation, name)."""
     floors = list(floors)
     use = [f for f in floors if f.z > base + 1.0]
     bx = [f.width[1] for f in use]                  # breadth facing wind along X
@@ -154,9 +187,8 @@ def wind_steps(w: Wind, floors, base: float) -> list[tuple[str, np.ndarray]]:
     def forces(direction: str, angle: str) -> np.ndarray:
         """Story forces along ``direction`` with the leeward Cp of wind at ``angle``."""
         breadth = bx if direction == "X" else by
-        top = use[-1]
-        along, across = (top.width if angle == "X" else top.width[::-1])
-        return wind_story_forces(w, use, base, breadth, leeward_cp(along, across))
+        cp = [leeward_cp(*(f.width if angle == "X" else f.width[::-1])) for f in use]
+        return wind_story_forces(w, use, base, breadth, cp, stories)
 
     def build(fx, fy, ex: float, ey: float) -> np.ndarray:
         """``ex``, ``ey``: eccentricity ratios of the X and Y forces; positive turns the floor

@@ -49,6 +49,15 @@ class Modes:
         return self.participation ** 2 / self.total
 
 
+def _on_slab(outlines, xy: np.ndarray) -> np.ndarray:
+    """Which joints lie in or on the edge of a slab."""
+    import shapely
+
+    area = shapely.union_all([shapely.make_valid(shapely.Polygon(o)).buffer(2.0) for o in outlines])
+    shapely.prepare(area)
+    return shapely.contains_xy(area, xy[:, 0], xy[:, 1])
+
+
 class Engine:
     # of the OpenSees shells, ASDShellQ4 is the closest to the ETABS one (benchmark wall1)
     shell_element = "ASDShellQ4"
@@ -67,18 +76,28 @@ class Engine:
     # ---- diaphragms ----
     def _floors(self) -> list[Floor]:
         out, used = [], len(self.xyz)
+        framed = {n for e in self.mesh.elements for n in (e.ni, e.nj)
+                  if abs(self.xyz[e.ni, 2] - self.xyz[e.nj, 2]) < 1.0}
         for story in self.b.stories:
             name = self.b.diaphragms.get(story.name)
             if not name:
                 continue
             nodes = np.nonzero(np.abs(self.xyz[:, 2] - story.elevation) < 1.0)[0]
+            outlines = [s.outline for s in self.b.slabs.values()
+                        if s.story == story.name and not s.opening and s.diaphragm == name]
+            if self.b.loose_joints and outlines:
+                # a column that passes a slab with no beam or slab corner at it is not held there either
+                corner = np.concatenate([np.array(o, float) for o in outlines])
+                met = np.array([n in framed or np.abs(corner - self.xyz[n, :2]).sum(1).min() < 2.0 for n in nodes])
+                nodes = nodes[_on_slab(outlines, self.xyz[nodes, :2]) & met]
             if len(nodes) < 2:
                 continue
             m, xy = self.node_mass[nodes], self.xyz[nodes, :2]
             total = m.sum()
             x, y = (m @ xy) / total if total > 0 else xy.mean(axis=0)
             inertia = float(m @ ((xy - (x, y)) ** 2).sum(axis=1))
-            low, high = xy.min(axis=0), xy.max(axis=0)
+            extent = np.concatenate([xy, *[np.array(o, float) for o in outlines]])
+            low, high = extent.min(axis=0), extent.max(axis=0)
             out.append(Floor(story.name, name, used, nodes, float(x), float(y), story.elevation, float(total),
                              inertia, (float(high[0] - low[0]), float(high[1] - low[1])),
                              (float(high[0] + low[0]) / 2, float(high[1] + low[1]) / 2)))

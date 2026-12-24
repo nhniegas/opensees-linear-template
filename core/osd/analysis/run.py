@@ -13,6 +13,7 @@ from osd.loads.lateral import (Seismic, SeismicForces, Wind, cqc, cqc_matrix, ns
                                seismic_floor_forces, static_forces, wind_steps)
 from osd.model.building import G, Building
 from osd.model.mesh import Mesh, build_mesh
+from osd.results.story import story_levels
 
 
 @dataclass
@@ -29,6 +30,7 @@ class Case:
     floor_forces: np.ndarray | None = None
     story: np.ndarray | None = None   # spectrum only: story (V along X, V along Y, T)
     W: np.ndarray | None = None       # (wall cuts, 6): pier forces P V2 V3 T M2 M3
+    D: np.ndarray | None = None       # (joints with one below, 2): story drift over height in X and Y
 
 
 @dataclass
@@ -127,6 +129,19 @@ class Recovery:
         return out
 
 
+class JointDrift:
+    """Story drift over height of every joint with a joint straight below, top story first."""
+
+    def __init__(self, mesh: Mesh):
+        levels = story_levels(mesh.building, np.array(mesh.xyz))
+        self.top = np.concatenate([s.joints[s.below >= 0] for s in levels]).astype(int)
+        self.below = np.concatenate([s.below[s.below >= 0] for s in levels]).astype(int)
+        self.height = np.concatenate([np.full(int((s.below >= 0).sum()), s.height) for s in levels])[:, None]
+
+    def __call__(self, U: np.ndarray) -> np.ndarray:
+        return (U[self.top, :2] - U[self.below, :2]) / self.height
+
+
 def merge(loads: PatternLoads, factors: dict[str, float]) -> dict[int, tuple]:
     out: dict[int, tuple] = {}
     for name, factor in factors.items():
@@ -158,6 +173,7 @@ def analyze(b: Building, settings: Settings, log=lambda text: None) -> Analysis:
 
     cases: list[Case] = []
     piers = cuts(mesh)
+    drift = JointDrift(mesh)
     reactions = [np.zeros((len(mesh.xyz), 6))]
 
     def static(name, nodal, floor=None, pieces=None, step=None):
@@ -169,7 +185,7 @@ def analyze(b: Building, settings: Settings, log=lambda text: None) -> Analysis:
         total = engine.reactions()
         R, reactions[0] = total - reactions[0], total
         case = Case(name, "LinStatic", U, recovery.forces(U, pieces), R, step, floor,
-                    W=pier_forces(mesh, piers, shells))
+                    W=pier_forces(mesh, piers, shells), D=drift(U))
         cases.append(case)
         return case
 
@@ -182,28 +198,35 @@ def analyze(b: Building, settings: Settings, log=lambda text: None) -> Analysis:
     if settings.seismic and modes is not None:
         s = settings.seismic
         base = by_story.get(s.bottom, b.base)
+        on_floor = np.zeros(len(mesh.xyz), bool)
+        for f in engine.floors:
+            on_floor[f.nodes] = True
+        loose = np.flatnonzero(~on_floor & (engine.node_mass > 0) & (engine.xyz[:, 2] > base + 1.0))
         for name, (direction, sign, capped) in settings.seismic_cases.items():
             column = 0 if direction == "X" else 1
             period = float(modes.periods[int(np.argmax(modes.mass_ratio[:, column]))])
-            force = static_forces(s, direction, period, engine.floors, base, capped)
+            force = static_forces(s, direction, period, engine.floors, base, capped, by_story.get(s.top),
+                                  (engine.xyz[loose, 2], engine.node_mass[loose]))
             statics[name] = force
+            nodal = empty.copy()
+            nodal[loose, column] = force.loose
             for n, e in enumerate([sign] if sign else [1, -1]):
                 floor = seismic_floor_forces(force, engine.floors, e * s.eccentricity, settings.amplify.get(direction))
-                static(name, empty, floor, step=None if sign else n + 1)
+                static(name, nodal, floor, step=None if sign else n + 1)
     if settings.wind and engine.floors:
         w = settings.wind
-        steps = wind_steps(w, engine.floors, by_story.get(w.bottom, b.base))
+        steps = wind_steps(w, engine.floors, by_story.get(w.bottom, b.base), [(z, n) for n, z in by_story.items()])
         for name in settings.wind_cases:
             for n, (_, floor) in enumerate(steps):
                 static(name, empty, floor, step=n + 1)
     scales = {}
     if settings.seismic and modes is not None and settings.spectra:
-        scales = _spectra(settings, engine, modes, recovery, statics, cases, static, piers)
+        scales = _spectra(settings, engine, modes, recovery, statics, cases, static, piers, drift)
     return Analysis(b, mesh, loads, engine, settings, cases, modes, statics, scales, recovery.index, recovery.x, piers,
                     time.perf_counter() - start)
 
 
-def _spectra(settings, engine, modes, recovery, statics, cases, static, piers) -> dict[str, float]:
+def _spectra(settings, engine, modes, recovery, statics, cases, static, piers, drift) -> dict[str, float]:
     """Response spectrum cases: modes by CQC, then the accidental torsion added as absolute values."""
     s = settings.seismic
     periods, values = nscp_spectrum(s.ca, s.cv)
@@ -216,15 +239,16 @@ def _spectra(settings, engine, modes, recovery, statics, cases, static, piers) -
     m = engine.mass_matrix
     inertia = modes.shapes[:, :, [0, 1, 5]] * m[None] * modes.omega2[:, None, None]   # force per unit amplitude
     levels = np.array([f.z for f in engine.floors])
-    twist = ([], [], [], [])                                            # response to a unit torque on each floor
+    twist = ([], [], [], [], [])                                            # response to a unit torque on each floor
     for k in range(len(engine.floors)):
         floor = np.zeros((len(engine.floors), 3))
         floor[k, 2] = 1e9
         c = static("torque", np.zeros((n, 6)), floor)
         cases.pop()
-        for store, value in zip(twist, (c.U, c.F, c.R, c.W)):
+        for store, value in zip(twist, (c.U, c.F, c.R, c.W, c.D)):
             store.append(value / 1e9)
     twist = tuple(np.array(x) for x in twist)
+    modal_D = np.array([drift(shape) for shape in modes.shapes])
     modal_R, modal_W = [], []
     for shape, w in zip(modes.shapes, modes.omega2):
         modal_R.append(engine.modal_reactions(shape, w))
@@ -255,7 +279,7 @@ def _spectra(settings, engine, modes, recovery, statics, cases, static, piers) -
         order = np.argsort(-levels)
         steps = np.zeros(len(levels))
         steps[order] = np.diff(story_torque[order], prepend=0.0)
-        tU, tF, tR, tW = (np.abs(np.einsum("f,f...->...", steps, x)) for x in twist)
+        tU, tF, tR, tW, tD = (np.abs(np.einsum("f,f...->...", steps, x)) for x in twist)
         story = np.zeros((len(levels), 3))
         for k, z in enumerate(levels):
             above = np.concatenate([engine.xyz[:, 2] >= z - 1.0, levels >= z - 1.0])
@@ -266,5 +290,6 @@ def _spectra(settings, engine, modes, recovery, statics, cases, static, piers) -
             story[k, 2] += story_torque[k]
         R = cqc(modal_R * amplitude[:, None, None], rho) * scale
         cases.append(Case(name, "LinRespSpec", U + tU, F + tF, R + tR, None, steps, story,
-                          cqc(modal_W * amplitude[:, None, None], rho) * scale + tW))
+                          cqc(modal_W * amplitude[:, None, None], rho) * scale + tW,
+                          cqc(modal_D * amplitude[:, None, None], rho) * scale + tD))
     return out

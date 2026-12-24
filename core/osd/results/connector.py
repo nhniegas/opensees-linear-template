@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 PATTERN_TYPES = {"Dead": 1, "Super Dead": 2, "Live": 3, "Reducible Live": 4, "Seismic": 5, "Wind": 6,
-                 "Other": 8, "Roof Live": 11, "Seismic (Drift)": 37}
+                 "Other": 8, "Roof Live": 11, "Seismic (Drift)": 61}
 CASE_KINDS = {"LinStatic": "Linear Static", "LinRespSpec": "Response Spectrum"}
 BEAM_COVER = 60.0                 # to the bar centre, as sdt sets up its beam sections
 CARDINAL = {8: "8 (Top Center)", 10: "10 (Centroid)", 1: "1 (Bottom Left)", 2: "2 (Bottom Center)",

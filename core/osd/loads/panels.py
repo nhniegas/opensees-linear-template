@@ -6,11 +6,12 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 import numpy as np
-from shapely import STRtree
+from shapely import STRtree, union_all
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import polygonize, unary_union
 
 TOL = 1.0
+STEP = 5.0       # mm: the smallest side of a panel that means anything
 
 
 @dataclass
@@ -23,15 +24,23 @@ class Support:
 
 
 def _simplify(ring) -> list[np.ndarray]:
-    """The corners of a panel, counter-clockwise, without the points along its sides."""
-    pts = [np.array(p) for p in ring[:-1]]
-    keep = []
-    for k, p in enumerate(pts):
-        u, v = p - pts[k - 1], pts[(k + 1) % len(pts)] - p
-        if abs(u[0] * v[1] - u[1] * v[0]) > 1e-4 * np.linalg.norm(u) * np.linalg.norm(v):
-            keep.append(p)
-    area = sum(p[0] * q[1] - p[1] * q[0] for p, q in zip(keep, keep[1:] + keep[:1]))
-    return keep if area > 0 else keep[::-1]
+    """The corners of a panel, counter-clockwise. Points along its sides and steps under ``STEP``
+    (two joints a fraction of a millimetre apart) are left out: as a side of their own they would
+    spoil the split of the load."""
+    pts = [np.array(p, float) for p in ring[:-1]]
+    changed = True
+    while changed and len(pts) > 3:
+        changed = False
+        for k in range(len(pts)):
+            a, p, c = pts[k - 1], pts[k], pts[(k + 1) % len(pts)]
+            chord = np.linalg.norm(c - a)
+            off = abs((c - a)[0] * (p - a)[1] - (c - a)[1] * (p - a)[0]) / chord if chord > STEP else 0.0
+            if np.linalg.norm(p - a) < STEP or off < STEP:
+                del pts[k]
+                changed = True
+                break
+    area = sum(p[0] * q[1] - p[1] * q[0] for p, q in zip(pts, pts[1:] + pts[:1]))
+    return pts if area > 0 else pts[::-1]
 
 
 def panel_strips(polygon: Polygon, supports: list[Support], one_way: bool = False, angle: float = 0.0):
@@ -45,8 +54,8 @@ def panel_strips(polygon: Polygon, supports: list[Support], one_way: bool = Fals
     mid = [LineString([p, q]) for p, q, *_ in sides]
     held = []                                   # the supports lying on each side
     for line, (p, q, d, _) in zip(mid, sides):
-        on = [s for s in supports if line.distance(LineString([s.a, s.b]).interpolate(0.5, normalized=True)) < TOL * 5
-              or (line.buffer(TOL).intersection(LineString([s.a, s.b])).length > 10)]
+        on = [s for s in supports if line.distance(LineString([s.a, s.b]).interpolate(0.5, normalized=True)) < STEP * 2
+              or (line.buffer(STEP).intersection(LineString([s.a, s.b])).length > 10)]
         held.append([s for s in on if abs(np.dot(np.subtract(s.b, s.a) / np.linalg.norm(
             np.subtract(s.b, s.a)), d)) > 0.9999])
     carries = [bool(h) for h in held]
@@ -65,34 +74,34 @@ def panel_strips(polygon: Polygon, supports: list[Support], one_way: bool = Fals
             continue
         length = np.linalg.norm(q - p)
 
-        def depth(s: float) -> float:
-            x = p + d * s
+        def depth(s: np.ndarray) -> np.ndarray:
+            """Slab width that loads the side, at the distances ``s`` along it."""
+            others = [(np.dot(p - pm, nm) + s * np.dot(d, nm), nm, carries[m])
+                      for m, (pm, _, _, nm) in enumerate(sides) if m != k]       # distance to each other side
             if one_way:
                 toward = u if np.dot(u, n) > 0 else -u
-                chord, half = np.inf, 1.0
-                for m, (pm, _, _, nm) in enumerate(sides):
+                chord, share = np.full(len(s), np.inf), np.ones(len(s))
+                for dist, nm, held_there in others:
                     rate = np.dot(toward, nm)
-                    if m != k and rate < -1e-9:
-                        t = np.dot(x - pm, nm) / -rate
-                        if t < chord:
-                            chord, half = t, 0.5 if carries[m] else 1.0
-                return chord * half * np.dot(toward, n)
+                    if rate < -1e-9:
+                        t = np.maximum(dist, 0.0) / -rate
+                        near = t < chord
+                        chord[near], share[near] = t[near], 0.5 if held_there else 1.0
+                return chord * share * np.dot(toward, n)
             if centre is not None:
                 along, peak = np.dot(centre - p, d), np.dot(centre - p, n)
-                return peak * min(s / along, (length - s) / (length - along))
-            best = np.inf
-            for m, (pm, _, _, nm) in enumerate(sides):
-                if m == k:
-                    continue
-                dist, c = np.dot(x - pm, nm), np.dot(n, nm)
-                rate = (1 - c) if carries[m] else -c      # bisector, or the free edge itself
+                return peak * np.minimum(s / along, (length - s) / (length - along))
+            best = np.full(len(s), np.inf)
+            for dist, nm, held_there in others:
+                c = np.dot(n, nm)
+                rate = (1 - c) if held_there else -c      # bisector, or the free edge itself
                 if rate > 1e-9:
-                    best = min(best, max(dist, 0.0) / rate)
+                    best = np.minimum(best, np.maximum(dist, 0.0) / rate)
             return best
 
         # the depth is linear between breaks: find them on a fine grid, then refine
         s = np.linspace(0, length, 81)
-        t = np.array([depth(v) for v in s])
+        t = depth(s)
         bend = np.abs(np.diff(t, 2))
         breaks = [0.0]
         for m in np.nonzero(bend > 1e-6 * max(1.0, t.max()))[0]:
@@ -107,7 +116,7 @@ def panel_strips(polygon: Polygon, supports: list[Support], one_way: bool = Fals
         for lo, hi in zip(breaks, breaks[1:]):
             if hi - lo < 1e-3:
                 continue
-            tl, th = depth(lo + 1e-6 * length), depth(hi - 1e-6 * length)
+            tl, th = depth(np.array([lo + 1e-6 * length, hi - 1e-6 * length]))
             for sup in held[k]:
                 a, b = np.array(sup.a), np.array(sup.b)
                 e = (b - a) / np.linalg.norm(b - a)
@@ -148,6 +157,8 @@ def slab_strips(building) -> tuple[dict[str, list], list[str]]:
         shape = Polygon(slab.outline).buffer(0)
         if holes[slab.story]:
             shape = shape.difference(unary_union(holes[slab.story])).buffer(0)
+        if shape.area < 1e4:                 # the whole slab is an opening
+            continue
         supports = levels[round(building.level(slab.story))]
         lines = [LineString([s.a, s.b]) for s in supports]
         tree = STRtree(lines) if lines else None
@@ -155,7 +166,7 @@ def slab_strips(building) -> tuple[dict[str, list], list[str]]:
         rings = [shape] if shape.geom_type == "Polygon" else list(shape.geoms)
         edges = [LineString(r.exterior.coords) for r in rings] + [
             LineString(h.coords) for r in rings for h in r.interiors]
-        cells = [c for c in polygonize(unary_union(near + edges))
+        cells = [c for c in polygonize(union_all(near + edges, grid_size=TOL))
                  if c.area > 1e4 and shape.contains(c.representative_point())]
         taken = 0.0
         for cell in cells:
