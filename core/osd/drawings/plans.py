@@ -1,0 +1,344 @@
+"""Framing plans: our ``Building`` as the plain plan data of sdt, one DXF per floor in model coordinates."""
+from __future__ import annotations
+
+import math
+import re
+from pathlib import Path
+
+from osd import paths  # noqa: F401 - puts the sdt copy on the path
+
+SCALES = (50, 75, 100, 150, 200, 250, 300)
+MARGIN = 40.0            # mm on paper from the plan to the far side of the grid bubbles
+TITLE = 45.0             # mm on paper under the plan for its title
+
+
+def _joint(p) -> str:
+    return ",".join(str(round(c)) for c in p)
+
+
+def column_mark(name: str) -> str:
+    """The mark of a column, the same on the plan and in the schedule: ``GF-C1A`` and ``2F - C1A`` are C1A, and
+    ``2GC-1`` is C1. The name after its level is kept whole: sdt's schedule reads only its end, which makes both
+    ``2-CC1`` and ``2-C1`` C1."""
+    from design.concrete.columns.tables import _common_column_mark
+    from etabs_api.workflows import framing_plans
+
+    text = re.sub(r"\s*-\s*", "-", str(name).strip())
+    mark = framing_plans.column_mark(text)
+    return str(_common_column_mark(text)) if mark[:1].isdigit() else mark
+
+
+def floor_plans(b, stories: list[str] | None = None) -> list:
+    """The floors that have members, lowest first, as sdt ``FloorPlan``s."""
+    from etabs_api.workflows.framing_plans import FloorPlan, PlanBeam, PlanColumn, PlanWall
+
+    def column(f, end) -> PlanColumn:
+        s = b.sections[f.section]
+        bottom, top = sorted((f.i, f.j), key=lambda p: p[2])
+        x, y, _ = top if end == "top" else bottom
+        return PlanColumn(f.name, x, y, s.depth if s.circular else s.width, s.depth, f.angle, s.circular,
+                          _joint(top), _joint(bottom))
+
+    out = []
+    columns = [f for f in b.frames.values() if f.kind == "column"]
+    for story in b.stories:
+        floor = FloorPlan(story.name, story.elevation)
+        floor.columns = [column(f, "top") for f in columns if f.story == story.name]
+        below = {c.top for c in floor.columns}
+        level = [column(f, "bottom") for f in columns if abs(min(f.i[2], f.j[2]) - story.elevation) < 1.0]
+        floor.columns_above = [c for c in level if c.bottom not in below]
+        supports = below | {c.bottom for c in floor.columns_above}
+        for f in b.frames.values():
+            if f.kind == "beam" and f.story == story.name:
+                s, i, j = b.sections[f.section], _joint(f.i), _joint(f.j)
+                floor.beams.append(PlanBeam(f.name, *f.i[:2], *f.j[:2], 0.0 if s.circular else s.width, i, j,
+                                            girder=i in supports or j in supports))
+        floor.walls = [PlanWall(w.name, *w.a, *w.b, w.thickness) for w in b.walls.values() if w.story == story.name]
+        if (floor.beams or floor.columns or floor.walls) and (not stories or story.name in stories):
+            out.append(floor)
+    return out
+
+
+def plan_grids(b, more: list[dict] | None = None) -> list:
+    """The grid lines of the building, and those of ``drawings.yaml`` (label, x1, y1, x2, y2)."""
+    from etabs_api.workflows.framing_plans import PlanGrid
+
+    far = 1e6
+    out = [PlanGrid(str(n), x, -far, x, far) for n, x in b.grids["x"].items()]
+    out += [PlanGrid(str(n), -far, y, far, y) for n, y in b.grids["y"].items()]
+    for g in more or []:
+        out.append(PlanGrid(str(g["label"]), *(float(g[k]) for k in ("x1", "y1", "x2", "y2"))))
+    return out
+
+
+def fit_scale(box, width: float, height: float) -> float:
+    """The largest usual scale at which the plan, its bubbles and its title fit in ``width`` x ``height`` mm."""
+    for scale in SCALES:
+        if (box[2] - box[0]) / scale + 2 * MARGIN <= width and \
+                (box[3] - box[1]) / scale + 2 * MARGIN + TITLE <= height:
+            return float(scale)
+    return float(SCALES[-1])
+
+
+def slab_note(b, story: str) -> str:
+    """``SLAB: 125 mm THICK``, or the thicknesses there are."""
+    thick = sorted({round(s.thickness) for s in b.slabs.values() if s.story == story and not s.opening})
+    if not thick:
+        return ""
+    if len(thick) == 1:
+        return f"SLAB: {thick[0]} mm THICK UNLESS NOTED."
+    return "SLAB THICKNESS: SEE THE SLAB MARKS (" + ", ".join(f"{t} mm" for t in thick) + ")."
+
+
+def write_plan(b, floor, grids, box, path: Path, scale: float, dimensions: bool = True, slabs=None,
+               clouded=(), walls: dict | None = None) -> dict:
+    """One floor drawn by sdt, then the slab edges and openings our model has. The marks of the ``clouded``
+    members stand clear of the cloud. ``walls``: the mark of each wall panel. Returns where each member is:
+    name -> (x, y, half width, half height)."""
+    import ezdxf
+    from etabs_api.workflows.framing_plans import PlanOptions, column_outline, write_framing_plans
+
+    if slabs:
+        floor.slabs = [p for p in slabs if str(p.get("story")) == floor.story]
+    write_framing_plans([floor], grids, str(path), PlanOptions(dimensions=dimensions, scale=scale))
+    doc = ezdxf.readfile(path)
+    msp = doc.modelspace()
+    _slab_lines(doc, msp, b, floor, scale)
+    _plain_lines(msp)
+    openings = [s.outline for s in b.slabs.values() if s.story == floor.story and s.opening]
+    _clear_slab_marks(msp, floor, openings, scale)
+    _wall_marks(msp, floor, walls or {}, 2.5 * scale)
+    _clear_names(msp, floor, set((walls or {}).values()))
+    _clear_marks(msp, floor, scale, set(clouded))
+    _clear_dimensions(msp, scale)
+    doc.saveas(path)
+
+    where = {}
+    for c in floor.columns:
+        corners = column_outline(c)
+        half = (c.depth / 2, c.depth / 2) if c.circular else (max(abs(x - c.x) for x, _ in corners),
+                                                              max(abs(y - c.y) for _, y in corners))
+        where[c.name] = (c.x, c.y, *half)
+    names = {f.name for f in floor.beams}
+    for t in msp.query("TEXT"):
+        if t.dxf.text in names:
+            p = t.dxf.align_point if t.dxf.hasattr("align_point") else t.dxf.insert
+            half = 0.45 * t.dxf.height * len(t.dxf.text)
+            turn = math.radians(t.dxf.rotation)
+            h = 0.6 * t.dxf.height
+            where[t.dxf.text] = (p.x, p.y, abs(half * math.cos(turn)) + abs(h * math.sin(turn)),
+                                 abs(half * math.sin(turn)) + abs(h * math.cos(turn)))
+    for w in floor.walls:
+        where[w.name] = ((w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2, abs(w.x2 - w.x1) / 2 + w.thickness / 2,
+                         abs(w.y2 - w.y1) / 2 + w.thickness / 2)
+    return where
+
+
+def _slab_lines(doc, msp, b, floor, scale: float) -> None:
+    """Slab edges that no beam covers, and openings with a cross."""
+    from shapely import LineString, Polygon, union_all
+    from utilities import ecc_drafting as ecc
+
+    ecc.setup(doc, ["concrete", "symbol_lines", "text"])
+    doc.header["$LTSCALE"], doc.header["$PSLTSCALE"] = 10.0 * scale, 0       # as sdt leaves its plans
+    slabs = [s for s in b.slabs.values() if s.story == floor.story]
+    if not any(not s.opening for s in slabs):
+        return
+    covered = union_all([LineString([(f.x1, f.y1), (f.x2, f.y2)]).buffer(max(f.width, 100.0) / 2 + 1.0)
+                         for f in floor.beams] or [LineString()])
+    whole = union_all([Polygon(s.outline).buffer(0) for s in slabs if not s.opening])
+    edges = whole.boundary.difference(covered)
+    for line in getattr(edges, "geoms", [edges]):
+        if line.length > 300.0:
+            msp.add_lwpolyline(list(line.coords), dxfattribs={"layer": ecc.layer("concrete")})
+    for s in slabs:
+        if s.opening:
+            x0, y0, x1, y1 = Polygon(s.outline).bounds
+            style = {"layer": ecc.layer("symbol_lines")}
+            msp.add_lwpolyline(s.outline, close=True, dxfattribs=style)
+            if len(s.outline) == 4:
+                for k in (0, 1):
+                    msp.add_line(s.outline[k], s.outline[k + 2], dxfattribs=style)
+            else:
+                msp.add_line((x0, y0), (x1, y1), dxfattribs=style)
+
+
+def _plain_lines(msp) -> None:
+    """Beams as two lines each in place of a multiline: the importer that makes the sheets leaves multilines
+    out without a word, and the beams with them."""
+    for e in list(msp.query("MLINE")):
+        for part in e.virtual_entities():
+            line = msp.add_line(part.dxf.start, part.dxf.end, dxfattribs={"layer": e.dxf.layer})
+            if e.dxf.hasattr("ltscale"):
+                line.dxf.ltscale = e.dxf.ltscale
+        msp.delete_entity(e)
+
+
+def _box(t):
+    """The room a text takes on the drawing."""
+    from shapely import box
+    from shapely.affinity import rotate
+
+    p = t.dxf.align_point if t.dxf.hasattr("align_point") else t.dxf.insert
+    w, h, name = 0.85 * t.dxf.height * len(t.dxf.text), t.dxf.height, t.get_align_enum().name
+    x = p.x - (w / 2 if "CENTER" in name or name == "MIDDLE" else 0)
+    y = p.y - (h / 2 if "MIDDLE" in name else 0)
+    return rotate(box(x, y, x + w, y + h), t.dxf.rotation, origin=(p.x, p.y))
+
+
+def _segments(msp) -> list:
+    from shapely import LineString
+
+    return [LineString([e.dxf.start.vec2, e.dxf.end.vec2]) for e in msp.query("LINE")] + [
+        LineString([*e.get_points("xy"), *(e.get_points("xy")[:1] if e.closed else [])])
+        for e in msp.query("LWPOLYLINE") if len(e) > 1]
+
+
+def _clear_names(msp, floor, walls: set) -> None:
+    """The name of a beam or a wall slides along it, off the beams that frame in, openings and other texts."""
+    from shapely import STRtree
+    from shapely.affinity import translate
+
+    length = {f.name: math.dist((f.x1, f.y1), (f.x2, f.y2)) for f in floor.beams}
+    texts = list(msp.query("TEXT"))
+    lines, boxes = _segments(msp), {id(t): _box(t) for t in texts}
+    tree = STRtree(lines)
+    for t in texts:
+        if t.dxf.text not in length and t.dxf.text not in walls:
+            continue
+        own, turn, h = boxes[id(t)], math.radians(t.dxf.rotation), t.dxf.height
+        far = 0.35 * length.get(t.dxf.text, 40.0 * h)
+        for k in range(int(2 * far / (0.5 * h)) + 1):
+            step = 0.5 * h * ((k + 1) // 2) * (1 if k % 2 else -1)
+            dx, dy = step * math.cos(turn), step * math.sin(turn)
+            area = translate(own, dx, dy)
+            if not any(lines[n].intersects(area) for n in tree.query(area)) \
+                    and not any(q.intersects(area) for key, q in boxes.items() if key != id(t)):
+                if step:
+                    t.translate(dx, dy, 0)
+                    boxes[id(t)] = area
+                break
+
+
+def _wall_marks(msp, floor, marks: dict, height: float) -> None:
+    """The mark of each wall beside its longest panel of the floor."""
+    from ezdxf.enums import TextEntityAlignment
+    from utilities import ecc_drafting as ecc
+
+    longest: dict = {}
+    for w in floor.walls:
+        size = math.dist((w.x1, w.y1), (w.x2, w.y2))
+        if w.name in marks and size > longest.get(marks[w.name], (0.0,))[0]:
+            longest[marks[w.name]] = (size, w)
+    for mark, (_, w) in longest.items():
+        turn = math.degrees(math.atan2(w.y2 - w.y1, w.x2 - w.x1)) % 180.0
+        turn = turn - 180.0 if turn > 90.0 + 1e-6 else turn
+        out = w.thickness / 2 + 0.9 * height
+        x = (w.x1 + w.x2) / 2 - out * math.sin(math.radians(turn))
+        y = (w.y1 + w.y2) / 2 + out * math.cos(math.radians(turn))
+        msp.add_text(mark, height=height, dxfattribs={"layer": ecc.layer("text"), "style": ecc.TEXT_STYLE,
+                                                      "rotation": turn}
+                     ).set_placement((x, y), align=TextEntityAlignment.MIDDLE_CENTER)
+
+
+def _clear_slab_marks(msp, floor, openings: list, scale: float) -> None:
+    """A slab mark that falls on an opening moves, with its span arrows, to the slab of the same bay."""
+    from shapely import LineString, Polygon, unary_union
+    from shapely.affinity import translate
+
+    marks = [t for t in msp.query('TEXT[layer=="S-ANNO-SLAB"]')]
+    if not marks or not openings:
+        return
+    holes = unary_union([Polygon(o).buffer(0) for o in openings])
+    beams = [LineString([(f.x1, f.y1), (f.x2, f.y2)]) for f in floor.beams]
+    beams += [LineString([(w.x1, w.y1), (w.x2, w.y2)]) for w in floor.walls]
+    solid = unary_union([holes, *(q.buffer(max(f.width, 100.0) / 2) for q, f in zip(beams, floor.beams))])
+    arrows = [(e, LineString([e.dxf.start.vec2, e.dxf.end.vec2])) for e in msp.query('LINE[layer=="S-ANNO-SLAB"]')]
+    for t in marks:
+        spot = _box(t)
+        if not spot.intersects(holes) or not arrows:
+            continue
+        group = [min(arrows, key=lambda a: a[1].distance(spot))]
+        for _ in range(3):                                       # the lines that touch it: the other span, the barbs
+            group += [a for a in arrows if a not in group and any(a[1].distance(g[1]) < 1.0 for g in group)]
+        shape = unary_union([spot, *(g[1] for g in group)])
+        centre, step = shape.centroid, 2.5 * scale
+        tries = sorted(((i * step, j * step) for i in range(-24, 25) for j in range(-24, 25)),
+                       key=lambda d: math.hypot(*d))
+        for dx, dy in tries:
+            path = LineString([(centre.x, centre.y), (centre.x + dx, centre.y + dy)])
+            room = translate(shape, dx, dy).buffer(0.8 * scale)
+            if not room.intersects(solid) and not any(path.intersects(q) for q in beams):
+                for e in (t, *(g[0] for g in group)):
+                    e.translate(dx, dy, 0)
+                break
+
+
+def _clear_dimensions(msp, scale: float) -> None:
+    """The figure of a dimension slides along its line until no grid line runs through it."""
+    from ezdxf.math import Vec3
+
+    grids = [(e.dxf.start, e.dxf.end) for e in msp.query('LINE[layer=="S-GRID"]')]
+    for dim in msp.query("DIMENSION"):
+        block = dim.get_geometry_block()
+        texts = [t for t in block if t.dxftype() in ("TEXT", "MTEXT")] if block is not None else []
+        if not texts:
+            continue
+        upright = abs(math.sin(math.radians(dim.dxf.angle))) > 0.5
+        axis = 1 if upright else 0
+        across = [p[axis] for p, q in grids if abs(p[axis] - q[axis]) < 1.0]
+        centre, half = dim.dxf.text_midpoint[axis], 7.0 * scale
+        for step in (0, 1, -1, 2, -2, 3, -3):
+            at = centre + step * 8.0 * scale
+            if all(abs(at - g) > half for g in across):
+                break
+        else:
+            continue
+        if step:
+            move = Vec3(0, at - centre, 0) if upright else Vec3(at - centre, 0, 0)
+            for t in texts:
+                t.translate(*move)
+            dim.dxf.text_midpoint = Vec3(dim.dxf.text_midpoint) + move
+            dim.dxf.dimtype |= 128                          # the place of the figure is ours
+
+
+def _clear_marks(msp, floor, scale: float, clouded: set) -> None:
+    """Column marks move to the corner of the column that no beam mark, beam or grid line uses."""
+    from etabs_api.workflows.framing_plans import column_mark as drawn_mark
+    from etabs_api.workflows.framing_plans import column_outline
+    from ezdxf.enums import TextEntityAlignment
+    from shapely import LineString, STRtree, box
+    from shapely.affinity import rotate
+
+    def text_box(t):
+        p = t.dxf.align_point if t.dxf.hasattr("align_point") else t.dxf.insert
+        w, h = 0.8 * t.dxf.height * len(t.dxf.text), t.dxf.height
+        return rotate(box(p.x - w / 2, p.y - h / 2, p.x + w / 2, p.y + h / 2), t.dxf.rotation, origin=(p.x, p.y))
+
+    marks = {drawn_mark(c.name): c for c in floor.columns}
+    texts = [t for t in msp.query("TEXT")]
+    own = [t for t in texts if t.dxf.text in marks and t.get_align_enum().name == "BOTTOM_LEFT"]
+    solid = [text_box(t) for t in texts if t not in own]
+    solid += [LineString([(f.x1, f.y1), (f.x2, f.y2)]).buffer(f.width / 2, cap_style="flat") for f in floor.beams]
+    solid += [LineString([(e.dxf.start.x, e.dxf.start.y), (e.dxf.end.x, e.dxf.end.y)]) for e in msp.query("LINE")]
+    tree = STRtree(solid)
+    for t in own:
+        c = min((c for c in floor.columns if drawn_mark(c.name) == t.dxf.text),
+                key=lambda c: math.dist((c.x, c.y), (t.dxf.align_point.x, t.dxf.align_point.y)))
+        corners = [(c.x + a * c.depth / 2, c.y + e * c.depth / 2) for a, e in ((1, 1), (-1, -1))] if c.circular \
+            else column_outline(c)
+        rx, ry = max(abs(x - c.x) for x, _ in corners), max(abs(y - c.y) for _, y in corners)
+        h = t.dxf.height
+        w, gap = 0.8 * h * len(t.dxf.text), (3.0 * scale if c.name in clouded else 0.45 * h)
+        best = None
+        for far in (0.0, 0.6 * h, 1.2 * h):
+            for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+                x = c.x + sx * (rx + gap + far) - (w if sx < 0 else 0)
+                y = c.y + sy * (ry + gap + far) - (h if sy < 0 else 0)
+                area = box(x, y, x + w, y + h)
+                hits = sum(solid[k].intersection(area.buffer(0.15 * h)).area + solid[k].intersection(area).length
+                           for k in tree.query(area.buffer(0.15 * h)))
+                if best is None or hits < best[0] - 1e-6:
+                    best = (hits, x, y)
+        t.set_placement((best[1], best[2]), align=TextEntityAlignment.LEFT)
+        t.dxf.text = column_mark(c.name)

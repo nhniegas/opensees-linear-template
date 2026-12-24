@@ -1,0 +1,50 @@
+# Drawings of the job (osd draw --checkprint | --submittal). Every line is optional.
+
+project: ""              # project title, printed on the plain sheet
+code: ""                 # short project code, used in the file names: "S-203 <code> 2F FRAMING PLAN.dwg"
+date: ""                 # blank: today
+revision: ""             # as printed on the plain sheet, e.g. "R.01"
+
+# The project's title block (DWG or DXF, drawn at 1:1 mm on the 1016 x 762 sheet). It is attached as an
+# external reference. Blank: the title block of the drafting standard's settings, else none.
+title_block: ""
+title_block_at: [0, 0]
+
+# What to draw
+plans: true
+beam_schedule: true
+column_schedule: true
+wall_schedule: true      # when the design has walls
+slab_schedule: true      # when the design has slab panels
+stories: []              # blank: all; else a list, e.g. [2F, 3F]
+
+# Framing plans
+plan_scale: auto         # auto takes the largest of 1:50, 75, 100, 150, 200, 250, 300 that fits; or a number
+dimensions: true         # between the grids that run along X and Y
+grids: []                # more grid lines than the model has (skewed ones), e.g.
+                         #   - {label: "1A", x1: 0, y1: 0, x2: 9000, y2: 12000}      in mm
+
+# Schedules
+column_section_scale: 20 # 1 : n of the column sections
+inner_ties: hoops        # hoops (closed inner hoops) or crossties
+wall_section_scale: 50
+beam_schedule_size: 1.25 # the sdt schedule text is 2.0 mm high; 1.25 prints it at 2.5 mm
+
+# Sheet numbers: the first of each series
+sheets: {plans: S-201, columns: S-301, slabs: S-321, walls: S-331, beams: S-401}
+
+# Notes in the panel of the plan and schedule sheets. {slab} is the slab thickness of the floor.
+plan_notes:
+  - ALL DIMENSIONS ARE IN mm. DO NOT SCALE THE DRAWING.
+  - "{slab}"
+  - THE COLUMNS SHOWN ARE THOSE BELOW THE FLOOR.
+beam_notes:
+  - "THRU L / R: THE SUPPORT BARS AT THE LEFT / RIGHT END RUN THROUGH THE COLUMN INTO THE NEXT GIRDER."
+  - SEE THE TYPICAL BEAM DETAIL FOR CUT-OFFS, LAPS, HOOKS AND STIRRUP TYPES.
+column_notes:
+  - SEE THE TYPICAL COLUMN DETAILS FOR LAPS, HOOKS AND TIE SPACING AT THE JOINTS.
+
+# Plotting: auto (AutoCAD when it and the drafting standard are there, else python), autocad or python.
+# Python plots a PDF only: without AutoCAD a submittal gives DXF files in place of DWG.
+plot: auto
+at_once: 3               # AutoCAD consoles running together
