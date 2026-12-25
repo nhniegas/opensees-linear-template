@@ -56,15 +56,23 @@ def write_model(model, b: Building, settings: Settings, path) -> dict[str, str]:
     _ok(model.Story.SetStories_2(b.base, n, names, heights, [True] * n, ["None"] * n, [False] * n, [0.0] * n,
                                  [0] * n), "the stories")
     for m in b.materials.values():
-        _ok(model.PropMaterial.SetMaterial(m.name, 2), m.name)
+        steel = getattr(m, "steel", False)
+        _ok(model.PropMaterial.SetMaterial(m.name, 1 if steel else 2), m.name)
         _ok(model.PropMaterial.SetMPIsotropic(m.name, m.E, m.nu, 9.9e-6), m.name)
         _ok(model.PropMaterial.SetWeightAndMass(m.name, 1, m.weight), m.name)
+        if steel:
+            _ok(model.PropMaterial.SetOSteel_1(m.name, m.fy, m.fu, 1.1 * m.fy, 1.1 * m.fu, 1, 0, 0.015, 0.11, 0.17, -0.1), m.name)
+            continue
         _ok(model.PropMaterial.SetOConcrete_1(m.name, m.fc, False, 0.0, 2, 4, 0.0022, 0.005, -0.1, 0.0, 0.0), m.name)
     used = {f.section for f in b.frames.values()}
     for s in b.sections.values():
         if s.name not in used:
             continue
-        if s.circular:
+        if s.steel:                       # a general section: the properties used here, whatever catalogue ETABS has
+            q = s.shape
+            _ok(model.PropFrame.SetGeneral(s.name, s.material, q.d, q.bf, q.A, q.As2, q.As3, q.J, q.Iy, q.Ix, q.Sy, q.Sx, q.Zy, q.Zx,
+                                           q.ry, q.rx), s.name)
+        elif s.circular:
             _ok(model.PropFrame.SetCircle(s.name, s.material, s.depth), s.name)
         else:
             _ok(model.PropFrame.SetRectangle(s.name, s.material, s.depth, s.width), s.name)
@@ -74,7 +82,7 @@ def write_model(model, b: Building, settings: Settings, path) -> dict[str, str]:
         if name not in there:                     # a blank model already has a rigid D1
             _ok(model.Diaphragm.SetDiaphragm(name, False), f"diaphragm {name}")
     frames, mesh = objects(b), build_mesh(b)
-    _frames(model, frames, mesh.offsets)
+    _frames(model, b, frames, mesh.offsets)
     _rigid_factors(model, frames, ms)
     _areas(model, b, mesh, ms, log)
     for n, dofs in mesh.supports.items():
@@ -134,7 +142,7 @@ def _patterns(model, b, settings, ms, log) -> None:
         raise GenerateError(f"ETABS kept {', '.join(left)} with its self weight")
 
 
-def _frames(model, frames, offsets) -> None:
+def _frames(model, b, frames, offsets) -> None:
     api = model.FrameObj
     for wanted, f, p, q, start, long, first, last in frames:
         name = _ok(api.AddByCoord(*p, *q, "", f.section, wanted, "Global"), wanted)[0]
@@ -147,6 +155,10 @@ def _frames(model, frames, offsets) -> None:
             raise GenerateError(f"{name}: ETABS starts it at {there}, not at {q if back else p}")
         way = -1 if back else 1                                       # its ends change places
         mods = [f.mods.get(k, 1.0) for k in ("A", "V2", "V3", "J", "I22", "I33")] + [1.0, f.mods.get("W", 1.0)]
+        s = b.sections[f.section]
+        if s.steel:                       # a tube weighs more than its design wall
+            m = b.materials[s.material]
+            mods[-1] *= s.line_weight(m) / (s.area * m.weight)
         _ok(api.SetModifiers(name, mods), f"{name} modifiers")
         if f.angle:
             _ok(api.SetLocalAxes(name, way * f.angle), f"{name} local axes")

@@ -77,6 +77,32 @@ def _bare_edges(b: Building) -> list[tuple[str, str]]:
             for story in area]
 
 
+def _steel(b: Building, mesh) -> list[tuple[str, str]]:
+    """What the steel design cannot see by itself."""
+    from types import SimpleNamespace
+
+    from osd.steel.framing import Framing
+
+    own = [f for f in b.frames.values() if b.sections[f.section].steel]
+    if not own:
+        return []
+    framing, out, seen = Framing(SimpleNamespace(building=b, mesh=mesh)), [], set()
+    for f in own:
+        other = framing.cut_in_line(f.name) if f.kind == "beam" else ""
+        if other and frozenset((f.name, other)) not in seen:
+            seen.add(frozenset((f.name, other)))
+            out.append(("FAIL", f"steel beams {f.name} and {other} only continue each other: make them one beam, or its unbraced length, "
+                                "span and deflection come out too short"))
+    rigid = [f.name for f in own if f.kind == "beam" and any(
+        "M3" not in r and any(b.frames[g].kind == "column" for g in framing.at[framing.nodes[f.name][-k][0]])
+        for k, r in enumerate((f.release_i, f.release_j)))]
+    if rigid:
+        out.append(("WARN", f"{len(rigid)} steel beams have a moment connection to a column ({', '.join(rigid[:5])}"
+                            f"{', ...' if len(rigid) > 5 else ''}): seismic detailing of steel frames (NSCP Chapter 5, Part 2A; AISC 341) is not checked yet. "
+                            "Beams that carry gravity only: pinned=True"))
+    return out
+
+
 def check_model(b: Building) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     mesh = build_mesh(b)
@@ -116,6 +142,7 @@ def check_model(b: Building) -> list[tuple[str, str]]:
                                 "equilibrium: do not leave it out (ACI R6.3.1.1)"))
         if f.curved == "plan" and (f.release_i or f.release_j):
             out.append(("FAIL", f"curved beam {f.name} turns over about the line of its ends: no released ends"))
+    out += _steel(b, mesh)
     if not held:
         out.append(("FAIL", "the model has no supports"))
     for s in b.stories:

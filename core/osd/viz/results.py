@@ -189,4 +189,8 @@ def ratios(design) -> dict[str, Ratio]:
     out = beam_ratios(design.beams) if design.beams is not None and len(design.beams) else {}
     if design.columns is not None and len(design.columns):
         out.update(column_ratios(design.columns))
+    if getattr(design, "steel", None) is not None:
+        for name, c in design.steel.checks.items():
+            check, r = max(c.ratios.items(), key=lambda x: x[1][0])
+            out[name] = Ratio(min(r[0], 9.99), check, not c.passed)
     return out

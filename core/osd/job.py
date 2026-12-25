@@ -155,8 +155,11 @@ class Job:
         """The lines of the job's yaml files whose comment says HOLD, as holds: they go on the sheets and in the report."""
         out = []
         for name in ("criteria.yaml", "design.yaml"):
-            path = self.folder / name
+            path, part = self.folder / name, ""
             for line in path.read_text("utf-8").splitlines() if path.exists() else []:
+                part = line.split(":")[0] if re.match(r"\w", line) else part
+                if part == "steel" and not self.has_steel:      # nothing in the model to confirm it for
+                    continue
                 found = re.match(r"^\s*(\w+)\s*:\s*([^#]+?)\s*#\s*HOLD\b[\s:-]*(.*)$", line)
                 if found:
                     key, value, why = found.groups()
@@ -164,7 +167,10 @@ class Job:
         return out
 
     # ---- walls: the piers carry the names sdt gives the legs, in every command: rho and the wall design read them ----
+    has_steel = False                       # the building read last has steel members
+
     def _named(self, building):
+        self.has_steel = any(building.sections[f.section].steel for f in building.frames.values())
         if building.walls:
             from osd.loop.walls import label_legs
             label_legs(building)
@@ -248,7 +254,7 @@ BEAM_FORCES = ("Mu_left", "Mu_mid", "Mu_right", "Vu_left", "Vu_right")
 
 def summary(run: Run) -> dict:
     a = run.analysis
-    out: dict = {"template": paths.VERSION, "global": {}, "beams": {}, "columns": {}}
+    out: dict = {"template": paths.VERSION, "global": {}, "beams": {}, "columns": {}, "steel": {}}
     g = out["global"]
     if a.modes is not None:
         g.update({f"T{n + 1}, s": round(float(t), 4) for n, t in enumerate(a.modes.periods[:3])})
@@ -280,7 +286,14 @@ def summary(run: Run) -> dict:
             out["columns"][name] = {"section": str(rows["Section"].iloc[0]),
                                     "status": "OK" if (rows["Column_Design_Status"] == "PASS").all() else "FAIL",
                                     "PMM": round(float(use), 3) if pd.notna(use) else None}
+    if d is not None and d.steel is not None:
+        for row in d.steel.table.to_dict("records"):
+            out["steel"][row["UniqueName"]] = {"section": row["Section"], "status": row["Status"], "strength": row["Strength ratio"],
+                                               "ratio": row["Ratio"]}
     return out
+
+
+ONE = {"beams": "beam", "columns": "column", "steel": "steel member"}
 
 
 def compare(old: dict, new: dict, tolerance: float = 0.005) -> list[str]:
@@ -296,15 +309,15 @@ def compare(old: dict, new: dict, tolerance: float = 0.005) -> list[str]:
         a, b = old.get("global", {}).get(k), new.get("global", {}).get(k)
         if differs(a, b):
             out.append(f"{k}: {a} -> {b}")
-    for kind in ("beams", "columns"):
+    for kind in ("beams", "columns", "steel"):
         before, after = old.get(kind, {}), new.get(kind, {})
         for n in sorted(set(before) | set(after)):
             if n not in before or n not in after:
-                out.append(f"{kind[:-1]} {n}: {'new' if n in after else 'gone'}")
+                out.append(f"{ONE[kind]} {n}: {'new' if n in after else 'gone'}")
                 continue
             changed = [f"{k} {before[n].get(k)} -> {v}" for k, v in after[n].items() if differs(before[n].get(k), v)]
             if changed:
-                out.append(f"{kind[:-1]} {n}: " + ", ".join(changed))
+                out.append(f"{ONE[kind]} {n}: " + ", ".join(changed))
     return out
 
 

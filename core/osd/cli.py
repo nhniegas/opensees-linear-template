@@ -55,7 +55,7 @@ def _design(job, a):
     save_summary(run, folder / "summary.json")
     d = run.design
     for name, table in (("beams", d.beams), ("columns", d.columns), ("joints", d.joints), ("slabs", d.slabs.table),
-                        ("walls", d.wall_design.table)):
+                        ("walls", d.wall_design.table), ("steel", d.steel and d.steel.table), ("steel_end_forces", d.steel and d.steel.end_forces)):
         if table is not None and len(table):
             table.to_csv(folder / f"{name}.csv", index=False, encoding="utf-8-sig")
     if run.irregularity:
@@ -82,6 +82,8 @@ def failing(run) -> list[str]:
             why = {f"{c.replace('_', ' ')}: {v}" if v == "FAIL" else str(v)
                    for c in checks if c in rows for v in rows[c].astype(str).unique() if v.startswith("FAIL")}
             out.append(f"{kind[:-1]} {name} {item['section']}: " + "; ".join(sorted(why)))
+    if d.steel is not None:
+        out += [f"steel {d.steel.demands[n].kind} {n} {d.steel.demands[n].section}: {why}" for n, why in d.steel.failing.items()]
     return out
 
 
@@ -96,7 +98,8 @@ def _outcome(job, run) -> bool:
     bad, others = failing(run), open_items(run)
     n = len(run.design.beams["UniqueName"].unique()) if run.design.beams is not None and len(run.design.beams) else 0
     m = len(run.design.columns["UniqueName"].unique()) if run.design.columns is not None and len(run.design.columns) else 0
-    say(f"{n} beams and {m} columns designed, {len(bad)} do not pass")
+    steel = f" of concrete and {len(run.design.steel.table)} steel members" if run.design.steel is not None else ""
+    say(f"{n} beams and {m} columns{steel} designed, {len(bad)} do not pass")
     slabs, walls = run.design.slabs.designs, run.design.wall_design.designs
     if slabs or walls:
         say(f"{len(slabs)} slab panels and {len(walls)} wall stories designed")
@@ -257,7 +260,8 @@ def _report(job, run, views) -> None:
     w, s = r.design.wall_design, r.design.slabs
     files = write_calculations(r.design, r.options, job.output / "calcs", title,
                                walls=(w.designs, lambda wall: w.inputs[wall.number]) if w.designs else None,
-                               slabs=(s.designs, s.options) if s.designs else None, log=say)
+                               slabs=(s.designs, s.options) if s.designs else None, log=say,
+                               building=r.analysis.building)
     write_workbook(folder / "results", title, r.analysis, r.design, r.irregularity, r.drift, r.options.smrf, project["holds"])
     docx = write_report(project, r.analysis, r.design, r.irregularity, r.drift,
                         [(v.file, v.caption) for v in views if Path(v.file).stem in IN_REPORT or Path(v.file).stem.startswith(("mode ", "ratios "))], folder / "report",

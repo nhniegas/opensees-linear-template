@@ -22,6 +22,16 @@ office_bar_spacing: true      # at most 150 mm clear between beam bars
 continuous_bars: true         # more column bars above are carried down
 bottom_cover: none            # 75 mm at the columns of the lowest story: enlarge (the section) or bars (move the bars in)
 
+# Steel members (NSCP chapter 5, LRFD).
+steel:
+  slab_braces_beams: false    # HOLD - true: the slab holds the top flange of the beams under it, all along (NSCP 506.1)
+  live_limit: 360             # HOLD - deflection under live load, L / this. NSCP 512.3 gives no numbers: the engineer's
+  total_limit: 240            # HOLD - under dead and live load, L / this
+  net_area: 1.0               # effective net area / gross area at the connections (NSCP 504.3)
+  target_ratio: 1.0           # largest strength ratio
+  members: {}                 # unbraced lengths other than those read from the model, by member, e.g.
+                              #   2F-C1: {Kx: 1.2, Ky: 1.0, Lx: 4000, Ly: 4000}, 2FBY-1: {Lb: 2000, Cb: 1.0}   (mm)
+
 # Slabs (NSCP 406-408): bars in mm. Any field of SlabOptions in core/sdt/design/concrete/slabs/design.py.
 slabs: {fy: 414, bar: 12, max_spacing: 300}
 # Walls. f'c comes from the model. ordinary: names of walls (W1, W2) that are not special (418.10).

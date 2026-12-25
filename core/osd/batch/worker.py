@@ -18,13 +18,14 @@ def load_model(path):
 
 
 def concrete_volume(b) -> dict[str, float]:
-    """m3 by kind. Members are measured between their joints and slabs over their plan, so the
+    """m3 of concrete by kind. Members are measured between their joints and slabs over their plan, so the
     concrete where members meet counts twice; it serves to compare options, not for quantities."""
     from osd.viz.geometry import slab_shape
 
     out = {"column": 0.0, "beam": 0.0, "wall": 0.0, "slab": 0.0}
     for f in b.frames.values():
-        out[f.kind] += b.sections[f.section].area * f.length
+        if not b.sections[f.section].steel:
+            out[f.kind] += b.sections[f.section].area * f.length
     for w in b.walls.values():
         out["wall"] += w.thickness * (w.z1 - w.z0) * float(np.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]))
     for s in b.slabs.values():
@@ -35,6 +36,7 @@ def concrete_volume(b) -> dict[str, float]:
 
 def summary(analysis, design=None) -> dict:
     """The row of the comparison of one analysed (and designed) model."""
+    from osd.loop.sizes import steel_weight
     from osd.viz.results import ratios
     from osd.viz.stories import _limits, story_table
 
@@ -80,6 +82,8 @@ def summary(analysis, design=None) -> dict:
         if v:
             row[f"{k.capitalize()} concrete m3"] = round(v, 2)
     row["Total concrete m3"] = round(sum(volume.values()), 2)
+    if tonnes := steel_weight(a.building):
+        row["Steel t"] = round(sum(tonnes.values()), 2)
     return row
 
 

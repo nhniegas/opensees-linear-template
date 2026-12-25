@@ -15,9 +15,11 @@ from etabs_api.workflows.sections import parse_section
 
 from osd.analysis.run import analyze
 from osd.design.curved import TABLE as CURVED
-from osd.design.curved import curved_table, joint_tables, plain_names
-from osd.design.members import DesignOptions, combinations, connect, pattern_kinds, strength_combinations
+from osd.design.curved import joint_tables, plain_names
+from osd.design.members import DesignOptions, combinations, connect, finish_tables, pattern_kinds, strength_combinations
 from osd.design.members import design_beams as members_design_beams
+from osd.design.members import design_columns as members_design_columns
+from osd.design.members import steel_design
 from osd.loop.settings import LoopOptions, loop_settings
 from osd.loop.sizes import build_with, define_section
 from osd.loop.walls import WallTables, label_legs, wall_panels
@@ -137,19 +139,38 @@ class OpenSeesBench(dl.Workbench):
                                                  self.settings.combos, lambda text: self.show("Wall design", text))
         return designs
 
-    # ---- curved beams: as ``osd design`` does them ----
+    # ---- curved beams and steel members: as ``osd design`` does them ----
     def extract(self) -> None:
         super().extract()
-        curved = curved_table(self.connector)
-        if curved is not None:
-            self.tables[CURVED] = curved
+        self.tables = finish_tables(self.connector, self.tables)
+
+    def concrete(self, kind: str) -> bool:
+        return any(f.kind == kind and not self.building.sections[f.section].steel for f in self.building.frames.values())
+
+    def design_steel(self):
+        """The steel members with the sizes and forces of now, or None."""
+        if self.stale:
+            self.solve()
+        if self.design.reduce_live and "LIVE LOAD REDUCTION" not in self.tables:
+            self.extract()                                      # the areas the members carry do not change with their sizes
+        return steel_design(self.connector, self.design, self.tables)
 
     def design_beams(self):
-        if CURVED not in self.tables:
+        if CURVED not in self.tables and self.concrete("beam"):
             return super().design_beams()
+        if not self.concrete("beam"):
+            return members_design_beams(self.tables, self.design)
         return members_design_beams(self.tables, self.design, lambda text: self.show("Beam design", str(text)), self.load_path())
 
     def design_columns(self, beams):
+        if not (self.concrete("beam") and self.concrete("column")):
+            report, self.column_groups, _ = members_design_columns(self.tables, beams, self.design)
+            self.column_geometry = report.attrs.get("slenderness_geometry", {})
+            self.foundation_columns = set(report.attrs.get("foundation_columns", []))
+            self.no_capacity_shear = self.foundation_columns | set(report.attrs.get("top_columns", []))
+            self.clear_heights = dict(report.attrs.get("clear_heights", {}))
+            self.beam_moment_limits = dict(report.attrs.get("beam_moment_limits", {}))
+            return report
         mine = self.tables
         self.tables, beams = joint_tables(mine, beams)
         try:

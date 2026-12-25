@@ -173,7 +173,7 @@ class PatternLoads:
         b = self.mesh.building
         for f in b.frames.values():
             section = b.sections[f.section]
-            w = factor * section.area * b.materials[section.material].weight * f.mods.get("W", 1.0)
+            w = factor * section.line_weight(b.materials[section.material]) * f.mods.get("W", 1.0)
             # beams weigh between the column faces, columns over their full height (as ETABS)
             i, j = self.mesh.offsets[f.name] if f.kind == "beam" else (0.0, 0.0)
             self._own.append((pattern, f.name, i, f.length - j, w))

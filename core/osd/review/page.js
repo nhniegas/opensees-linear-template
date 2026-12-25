@@ -526,7 +526,7 @@ void main() { vC = aC; gl_Position = item(aK).a > 0.0 ? uM * vec4(aP, 1.0) : vec
       <p class="sub">${esc(q ? q.role : KINDS[t.kind].slice(0, -1))} on ${esc(t.story)}, ${esc(t.sec)}</p>${q && !q.ok ? `<p class="why">${rich(q.status)}</p>` : ""}
       ${own ? `<div class="mark"><div class="row">${Object.entries(MARKS).map(([s, [n]]) => `<button data-mark="${s}" aria-pressed="${!!m && m.status === s}">${n}</button>`).join("")}</div>
       <textarea id="note" rows="1" placeholder="Note for the designer" aria-label="Note">${esc(m ? m.note : "")}</textarea>${old ? `<p class="old">Changed since this mark: ${esc(old)}</p>` : ""}</div>` : ""}
-      <div class="tabs" role="tablist">${tabs.map(n => `<button role="tab" data-tab="${n}" aria-selected="${n === tab}">${{ Forces: "Forces", Checks: "Design checks", Section: "Rebar and section", Model: "Model data" }[n]}</button>`).join("")}</div><div id="body"></div>`;
+      <div class="tabs" role="tablist">${tabs.map(n => `<button role="tab" data-tab="${n}" aria-selected="${n === tab}">${{ Forces: "Forces", Checks: "Design checks", Section: t.steel ? "Section" : "Rebar and section", Model: "Model data" }[n]}</button>`).join("")}</div><div id="body"></div>`;
     box.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { S.tab = b.dataset.tab; drawPanel(); });
     box.querySelectorAll("[data-mark]").forEach(b => b.onclick = () => { const on = marks[t.name] && marks[t.name].status === b.dataset.mark; setMark(k, on ? "" : b.dataset.mark, $("note").value.trim()); drawPanel(); });
     if ($("note")) $("note").onchange = e => { const s = marks[t.name] && marks[t.name].status || (e.target.value.trim() ? "question" : ""); setMark(k, s, e.target.value.trim()); drawPanel(); };
@@ -579,7 +579,7 @@ void main() { vC = aC; gl_Position = item(aK).a > 0.0 ? uM * vec4(aP, 1.0) : vec
     const line = (name, v) => v == null ? "" : `<span>${esc(name)}</span><div><i style="width:${Math.min(100, v / 1.25 * 100)}%;background:${band(v)}"></i><u style="left:80%"></u></div><b class="${v > 1.0005 ? "bad" : ""}">${num(v, 2)}</b>`;
     let out = `<h3>Demand over strength</h3><div class="use">${q.checks.map(c => line(c[0], c[1])).join("")}</div>`;
     if (q.scwb != null) out += `<p class="note">Strong column: the least column to beam strength ratio is ${num(q.scwb, 2)}, at least 1.20 is needed (NSCP 418.7.3.2; ACI 18.7.3.2).</p>`;
-    if (q.use && q.use[0] != null && t.kind === "beam") out += `<p class="note">The picture is coloured by the use of the section's limits: ${num(q.use[0], 2)}, ${esc(q.use[1])}. The bars above are for the bars chosen.</p>`;
+    if (q.use && q.use[0] != null && t.kind === "beam") out += `<p class="note">The picture is coloured by the use of the section's limits: ${num(q.use[0], 2)}, ${esc(q.use[1])}.${t.steel ? "" : " The bars above are for the bars chosen."}</p>`;
     const half = Math.min(320, (wide - 14) / (wide > 400 ? 2 : 1));
     if (q.pm && q.pm.curve != null) {
       const worst = q.pm.points.reduce((a, b) => b[5] > a[5] ? b : a, q.pm.points[0]), pts = c => q.pm.points.map(p => [p[0], p[c], `${d.pmcombos[p[3]]}, ${p[4] === "I" ? "bottom" : "top"}, ratio ${p[5]}`, p === worst]);
@@ -593,6 +593,13 @@ void main() { vC = aC; gl_Position = item(aK).a > 0.0 ? uM * vec4(aP, 1.0) : vec
   function section(k, wide) {
     const t = items[k], q = design(k), dim = (x1, y1, x2, y2, s, up) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#8a8a8a"/><text class="m" x="${(x1 + x2) / 2 + (up ? -4 : 0)}" y="${(y1 + y2) / 2 + (up ? 0 : 12)}" text-anchor="middle"${up ? ` transform="rotate(-90 ${(x1 + x2) / 2 - 4} ${(y1 + y2) / 2})"` : ""}>${s}</text>`;
     if (!q) return "<p>This member was not designed, so it has no bars yet.</p>";
+    if (q.steel) {
+      const s = Math.min(260, wide - 70) / Math.max(t.w, t.d), W2 = t.w * s, H2 = t.d * s, x0 = 34, y0 = 8, X = x => x0 + W2 / 2 + x * s, Y = y => y0 + H2 / 2 - y * s, look = 'fill="#dfe6ee" stroke="#191919" stroke-width="1.4"';
+      const inner = (dx, dy) => t.round ? `<circle cx="${X(0)}" cy="${Y(0)}" r="${(t.d / 2 - dx) * s}" ${look}/>` : `<rect x="${X(-t.w / 2 + dx)}" y="${Y(t.d / 2 - dy)}" width="${W2 - 2 * dx * s}" height="${H2 - 2 * dy * s}" ${look}/>`;
+      const drawn = t.outline.length === 12 ? `<path d="M${t.outline.map(p => `${X(p[1]).toFixed(1)},${Y(p[0]).toFixed(1)}`).join("L")}Z" ${look}/>` : inner(0, 0) + inner(t.wall[0], t.wall[1]).replace("#dfe6ee", "#fff");
+      return `<h3>Section, to scale</h3><svg width="${W2 + 60}" height="${H2 + 34}">${drawn}${dim(x0, y0 + H2 + 6, x0 + W2, y0 + H2 + 6, num(t.w, 1))}${dim(x0 - 8, y0, x0 - 8, y0 + H2, num(t.d, 1), true)}</svg>
+        ${pairs([["Shape", t.size], ["Steel", `${t.mat}, Fy ${num(t.steel[0], 0)} MPa, Fu ${num(t.steel[1], 0)} MPa`], ["Web or wall", `${num(t.wall[0], 1)} mm`], ["Flange", t.outline.length === 12 ? `${num(t.wall[1], 1)} mm` : ""], ["Length", `${num(t.L / 1e3, 2)} m`]])}<p class="note">Without fillets. Connections are not designed: the table Steel end forces has the forces to design them for.</p>`;
+    }
     if (q.beam) {
       const b = q.beam, each = Math.min(180, (wide - 20) / 3), s = Math.min((each - 30) / t.w, 190 / t.d), bw = t.w * s, bh = t.d * s, H = bh + 68;
       const one = (zone, name, stirrup) => {
@@ -639,7 +646,7 @@ void main() { vC = aC; gl_Position = item(aK).a > 0.0 ? uM * vec4(aP, 1.0) : vec
     const NAMES = { J: "torsion", I22: "I22", I33: "I33" };
     const link = n => byName.has(n) ? `<button class="link" data-go="${byName.get(n)}">${esc(n)}</button>` : esc(n);
     let rows = t.kind === "slab" ? [["Thickness", t.sec], ["Concrete", `${t.mat}, f'c ${num(t.fc, 1)} MPa`], ["Area", `${num(t.area, 2)} m²`], ["Load goes", t.one_way ? "one way" : "two ways, by 45 degree lines"], ["Level", `${num(t.i[2] / 1e3, 2)} m`]]
-      : [["Section", t.kind === "wall" ? `${t.size} mm` : `${t.sec}, ${t.size} mm`], ["Concrete", `${t.mat}, f'c ${num(t.fc, 1)} MPa, E ${num(t.E, 0)} MPa`], ["Steel", t.fy ? `fy ${num(t.fy, 0)} MPa, ties ${num(t.fys, 0)} MPa` : ""], ["Pier", t.pier || ""], ["From", where(t.i)], ["To", where(t.j)], ["Length", t.kind === "wall" ? "" : `${num(t.L / 1e3, 3)} m`], ["Curved", t.path ? `in ${t.curved}, ${t.path.length - 1} straight pieces${t.curved === "plan" ? "; designed for its full torsion" : ""}` : ""], ["Height", t.kind === "wall" ? `${num(t.L / 1e3, 3)} m` : ""],
+      : [["Section", t.kind === "wall" ? `${t.size} mm` : t.steel ? t.size : `${t.sec}, ${t.size} mm`], [t.steel ? "Steel" : "Concrete", t.steel ? `${t.mat}, Fy ${num(t.steel[0], 0)} MPa, Fu ${num(t.steel[1], 0)} MPa, E ${num(t.E, 0)} MPa` : `${t.mat}, f'c ${num(t.fc, 1)} MPa, E ${num(t.E, 0)} MPa`], ["Bars", t.fy ? `fy ${num(t.fy, 0)} MPa, ties ${num(t.fys, 0)} MPa` : ""], ["Pier", t.pier || ""], ["From", where(t.i)], ["To", where(t.j)], ["Length", t.kind === "wall" ? "" : `${num(t.L / 1e3, 3)} m`], ["Curved", t.path ? `in ${t.curved}, ${t.path.length - 1} straight pieces${t.curved === "plan" ? "; designed for its full torsion" : ""}` : ""], ["Height", t.kind === "wall" ? `${num(t.L / 1e3, 3)} m` : ""],
         ["Stiffness used", mods ? mods + " of the gross section" : "gross section"], ["Released at the start", t.rel ? t.rel[0] || "nothing" : ""], ["Released at the end", t.rel ? t.rel[1] || "nothing" : ""], ["Rigid end zones", t.rz != null ? `${t.rz} of the joint` : ""], ["Turned", t.angle ? `${t.angle} degrees` : ""], ["Live load reduction", t.kind === "wall" ? "" : d.llr[t.name] ? `reducible live load times ${d.llr[t.name]} in the design` : "none"], ["Warning", t.loose ? "not joined to the members it crosses" : ""]];
     let out = `<h3>Model</h3>${pairs(rows)}`;
     if (t.loads) out += `<h3>Loads on the slab, without its own weight</h3><table><tr><th>Load</th><th>Kind</th><th class="n">kPa</th></tr>${t.loads.map(l => `<tr><td>${esc(l[0])}</td><td>${esc(l[1])}</td><td class="n">${num(l[2], 2)}</td></tr>`).join("")}</table>`;

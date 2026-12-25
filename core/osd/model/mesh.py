@@ -285,8 +285,8 @@ def _split(b: Building, mesh: Mesh, f: Frame, cuts) -> None:
         mesh.elements.append(Element(
             f.name, na, nb, L, R, material.E, material.Gs, section.area * mods.get("A", 1.0),
             section.j * mods.get("J", 1.0), section.i33 * mods.get("I33", 1.0),
-            section.i22 * mods.get("I22", 1.0), section.shear_area * mods.get("V2", 1.0),
-            section.shear_area * mods.get("V3", 1.0), r1, r2,
+            section.i22 * mods.get("I22", 1.0), section.shear_areas[0] * mods.get("V2", 1.0),
+            section.shear_areas[1] * mods.get("V3", 1.0), r1, r2,
             f.release_i if k == 0 else "", f.release_j if k == len(points) - 2 else "", sa, stations, tangent))
 
 

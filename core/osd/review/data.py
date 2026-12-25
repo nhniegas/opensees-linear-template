@@ -77,9 +77,10 @@ def items(b) -> tuple[list[dict], list]:
         m = b.materials[s.material]
         solids.append(geometry.member(b, f))
         out.append({"name": f.name, "kind": f.kind, "story": f.story, "sec": f.section,
-                    "size": f"{s.depth:.0f} dia." if s.circular else f"{s.width:.0f} x {s.depth:.0f}",
+                    "size": s.size,
                     "w": s.width, "d": s.depth, "round": int(s.circular), "i": list(f.i), "j": list(f.j), "L": f.length,
-                    "fc": m.fc, "E": m.E, "fy": s.fy, "fys": s.fys, "mat": s.material, "angle": f.angle,
+                    **({"steel": [m.fy, m.fu], "outline": s.shape.outline, "wall": [s.shape.tw, s.shape.tf]} if s.steel else
+                       {"fc": m.fc, "fy": s.fy, "fys": s.fys}), "E": m.E, "mat": s.material, "angle": f.angle,
                     "mods": f.mods, "rel": [f.release_i, f.release_j], "rz": f.rigid_zone, "card": f.cardinal,
                     "R": np.round(geometry.axes(f.i, f.j, f.angle), 6).tolist(), **({} if f.joined else {"loose": 1})})
         if f.path:                                     # its joints, the distance of each along it, and the local axes there
@@ -307,6 +308,25 @@ def column_design(design, options) -> tuple[dict[str, dict], list, list[str]]:
     return out, curves, names
 
 
+def steel_member_design(design, b) -> dict[str, dict]:
+    from osd.steel.sheet import member_tables
+
+    s = getattr(design, "steel", None)
+    out = {}
+    for name, c in s.checks.items() if s is not None else ():
+        out[name] = {"tables": [_table(t.title, t.header, [[_greek(v) for v in r] for r in t.rows], _greek(t.note)) for t in member_tables(s, name, b)],
+                     "status": "OK" if c.passed else "; ".join(c.problems), "ok": int(c.passed), "steel": 1,
+                     "role": f"Steel {s.demands[name].kind}",
+                     "checks": [[n, _num(min(r[0], 99.0))] for n, r in c.ratios.items()]}
+        for t in out[name]["tables"]:
+            t["h"] = [_greek(h) for h in t["h"]]
+    return out
+
+
+def _greek(text):
+    return text.replace("phi ", "φ") if isinstance(text, str) else text
+
+
 def wall_design(design, items_) -> dict[str, dict]:
     """Every wall panel with the sheet of the wall it is part of."""
     w = getattr(design, "wall_design", None)
@@ -406,7 +426,7 @@ def payload(analysis, design=None, options=None, irregularity=None, drift=None, 
             out["llr"] = {str(n): round(float(f), 4) for n, f in zip(reduction["UniqueName"], reduction["Factor on reducible live"]) if f != 1}
         columns, out["pm"], out["pmcombos"] = column_design(design, options)
         # a name can be used twice (a slab and a beam): the design tables are of frames and walls only
-        out["design"] = {**beam_design(design, options), **columns, **wall_design(design, things)}
+        out["design"] = {**beam_design(design, options), **columns, **wall_design(design, things), **steel_member_design(design, b)}
         for name, r in results.ratios(design).items():
             if name in out["design"]:
                 out["design"][name]["use"] = [_num(r.value), r.check, int(r.failed)]

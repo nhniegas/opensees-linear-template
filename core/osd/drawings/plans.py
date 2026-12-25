@@ -13,6 +13,7 @@ TITLE = 45.0             # mm on paper under the plan for its title
 
 
 PIECE = "~"          # between the name of a curved beam and the number of its piece
+STEEL = "S-WF"           # wide-flange members in plan, drafting standard
 
 
 def _joint(p) -> str:
@@ -60,7 +61,7 @@ def floor_plans(b, stories: list[str] | None = None) -> list:
                                              ends[k + 1], girder=i in supports or j in supports)
                                     for k, (p, q, *_) in enumerate(f.pieces)]
                     continue
-                floor.beams.append(PlanBeam(f.name, *f.i[:2], *f.j[:2], 0.0 if s.circular else s.width, i, j,
+                floor.beams.append(PlanBeam(f.name, *f.i[:2], *f.j[:2], 0.0 if s.circular and not s.steel else s.width, i, j,
                                             girder=i in supports or j in supports))
         floor.walls = [PlanWall(w.name, *w.a, *w.b, w.thickness) for w in b.walls.values() if w.story == story.name]
         if (floor.beams or floor.columns or floor.walls) and (not stories or story.name in stories):
@@ -113,6 +114,7 @@ def write_plan(b, floor, grids, box, path: Path, scale: float, dimensions: bool 
     doc = ezdxf.readfile(path)
     msp = doc.modelspace()
     _slab_lines(doc, msp, b, floor, scale)
+    _steel(doc, msp, b, floor)
     _curves(msp, b, floor)
     _plain_lines(msp)
     openings = [s.outline for s in b.slabs.values() if s.story == floor.story and s.opening]
@@ -189,25 +191,60 @@ def _whole(name: str) -> str:
     return name.split(PIECE)[0]
 
 
+def _drawn(msp, floor) -> list:
+    """The beams of the floor with the multiline sdt drew for each."""
+    from etabs_api.workflows.framing_plans import beam_end_cuts, trimmed_ends
+
+    cuts = beam_end_cuts(floor)
+    drawn = [f for f in floor.beams if f.width > 0 and trimmed_ends(f, (cuts[f.name][0][0], cuts[f.name][1][0]))]
+    lines = list(msp.query("MLINE"))
+    if len(lines) != len(drawn):
+        raise RuntimeError(f"{floor.story}: {len(lines)} beams on the plan, {len(drawn)} expected")
+    return list(zip(drawn, lines))
+
+
+def _steel(doc, msp, b, floor) -> None:
+    """Steel beams go to the layer of the office for them, and a column of an I-shape is drawn as one."""
+    from osd.viz.geometry import plan_ring
+
+    own = {f.name for f in b.frames.values() if b.sections[f.section].steel}
+    if not own:
+        return
+    if STEEL not in doc.layers:
+        doc.layers.add(STEEL, color=2, linetype="HIDDEN" if "HIDDEN" in doc.linetypes else "Continuous")
+    if any(_whole(f.name) in own for f in floor.beams):
+        for f, line in _drawn(msp, floor):
+            if _whole(f.name) in own:
+                line.dxf.layer = STEEL
+    for c in floor.columns:
+        if c.name not in own or not b.sections[b.frames[c.name].section].shape.kind == "I":
+            continue
+        ring = [tuple(p) for p in plan_ring(b, b.frames[c.name])]
+        for e in msp.query('LWPOLYLINE[layer=="S-COLS"]'):
+            points = [p[:2] for p in e.get_points("xy")]
+            if len(points) == 4 and math.dist([sum(v) / 4 for v in zip(*points)], (c.x, c.y)) < 1.0:
+                e.set_points(ring, format="xy")
+        for e in msp.query('HATCH[layer=="S-COLS"]'):
+            for path in e.paths.paths:
+                points = [p[:2] for p in getattr(path, "vertices", ())]
+                if len(points) == 4 and math.dist([sum(v) / 4 for v in zip(*points)], (c.x, c.y)) < 1.0:
+                    path.set_vertices([(x, y, 0.0) for x, y in ring], is_closed=True)
+
+
 def _curves(msp, b, floor) -> None:
     """The straight pieces sdt drew of a beam curved in plan become its two edges, with one mark outside the bend."""
     import numpy as np
-    from etabs_api.workflows.framing_plans import beam_end_cuts, column_outline, trimmed_ends
+    from etabs_api.workflows.framing_plans import column_outline
     from ezdxf.enums import TextEntityAlignment
     from shapely import LineString, Point, Polygon, union_all
 
     names = {_whole(f.name) for f in floor.beams if PIECE in f.name}
     if not names:
         return
-    cuts = beam_end_cuts(floor)
-    drawn = [f for f in floor.beams if f.width > 0 and trimmed_ends(f, (cuts[f.name][0][0], cuts[f.name][1][0]))]
-    lines = list(msp.query("MLINE"))
-    if len(lines) != len(drawn):
-        raise RuntimeError(f"{floor.story}: {len(lines)} beams on the plan, {len(drawn)} expected")
     columns = [Point(c.x, c.y).buffer(c.depth / 2) if c.circular else Polygon(column_outline(c))
                for c in [*floor.columns, *floor.columns_above]]
     layers = {}
-    for f, line in zip(drawn, lines):
+    for f, line in _drawn(msp, floor):
         if PIECE in f.name:
             layers[_whole(f.name)] = line.dxf.layer
             msp.delete_entity(line)

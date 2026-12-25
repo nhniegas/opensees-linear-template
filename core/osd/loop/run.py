@@ -25,7 +25,8 @@ from osd.irregularity.check import Irregularity, check_irregularity
 from osd.irregularity.seismic_factors import redundancy, torsion_amplification
 from osd.loop.bench import OpenSeesBench
 from osd.loop.settings import LoopOptions, read_options
-from osd.loop.sizes import accept_sizes, concrete_volume, member_sizes  # noqa: F401 - accept_sizes is used from here
+from osd.loop.sizes import accept_sizes, concrete_volume, member_sizes, steel_weight  # noqa: F401 - accept_sizes is used from here
+from osd.loop.steel import resize_steel
 from osd.results.drift import DriftOptions, drift_text
 
 SAME = 0.005             # Ax and rho closer than this are the same
@@ -60,6 +61,9 @@ class LoopResult:
     notes: list[str] = field(default_factory=list)
     analysis: object = None                        # of the final sizes
     bench: OpenSeesBench | None = None
+    steel: object = None                           # osd.steel.members.SteelDesign of the final sizes
+    tonnes_before: dict[str, float] = field(default_factory=dict)
+    tonnes_after: dict[str, float] = field(default_factory=dict)
 
     @property
     def resized(self) -> dict[str, tuple[str, str]]:
@@ -83,10 +87,11 @@ def run_loop(build, settings, design: DesignOptions | None = None, drift: DriftO
         Path(log_path).parent.mkdir(parents=True, exist_ok=True)
         Path(log_path).write_text(f"Design loop, started {dt.datetime.now():%Y-%m-%d %H:%M}\n", "utf-8")
     bench = OpenSeesBench(build, settings, design, drift, options, log_path, sizes, combos, progress, verbose)
-    before, volume = member_sizes(bench.building), concrete_volume(bench.building)
+    before, volume, tonnes = member_sizes(bench.building), concrete_volume(bench.building), steel_weight(bench.building)
     bench.log(f"Combinations: {len(bench.settings.combos)} for strength")
 
-    summary = run_design_loop(bench)
+    given, grown = options.values["steel"], set()
+    summary = _sizes(bench, given, grown, True)
     iterations, changes, notes = summary["iterations"], list(summary["changes"]), []
     drift_note, wall_note = summary["drift_note"], summary["wall_note"]
     stuck, drift_stuck, wall_stuck = dict(summary["stuck"]), set(summary["drift_stuck"]), set(summary["wall_stuck"])
@@ -126,7 +131,7 @@ def run_loop(build, settings, design: DesignOptions | None = None, drift: DriftO
         bench.log("  these change the forces: every member is checked again")
         bench.change_settings(replace(bench.run_settings, amplify=ax), replace(bench.design, rho=wanted))
         bench.without_shrinking()
-        summary = run_design_loop(bench)
+        summary = _sizes(bench, given, grown, False)
         status = summary["status"]
         iterations += summary["iterations"]
         changes += summary["changes"]
@@ -151,12 +156,48 @@ def run_loop(build, settings, design: DesignOptions | None = None, drift: DriftO
             notes.append(f"rho in {r.direction} is over 1.25 for a special moment frame: more bays are needed "
                          "(NSCP 208.6.1).")
     failing = {n: failure(n, summary["beams"], summary["columns"]) for n in summary["failing"]}
+    steel = bench.design_steel() if steel_weight(bench.building) else None
+    if steel is not None:
+        for n, why in steel.failing.items():
+            failing[n] = why
+            stuck.setdefault(n, "no section of its list in loop.yaml passes" if summary["listed"].get(n)
+                             else "loop.yaml has no steel sections for it to take")
     return LoopResult(
         bench.building.title, status, iterations, changes, before, member_sizes(bench.building), volume,
         concrete_volume(bench.building), failing, {n: t for n, t in stuck.items() if n in failing}, summary["beams"],
         summary["columns"], report, failed or [], drift_note, sorted(drift_stuck, key=natural_key), summary["walls"],
         wall_note, sorted(wall_stuck), irregular, dict(bench.run_settings.amplify), rho, bench.design.rho, rounds,
-        notes, bench.analysis, bench)
+        notes, bench.analysis, bench, steel, tonnes, steel_weight(bench.building))
+
+
+def _sizes(bench, given: dict, grown: set[str], shrink: bool) -> dict:
+    """The steel members to their lightest sections, sdt's loop for the concrete ones, and again until neither changes the other.
+    A steel member that grew never gets smaller, and after the first turn none does."""
+    if not steel_weight(bench.building):
+        return {**run_design_loop(bench), "listed": {}}
+    out, listed = None, {}
+    for turn in range(int(given["rounds"]) + 1):
+        changes, listed, settled = resize_steel(bench, given, grown, shrink and turn == 0)
+        if out is not None:
+            out["changes"] += changes
+            if not changes:
+                return {**out, "listed": listed}
+            if turn == int(given["rounds"]):
+                break
+        new = run_design_loop(bench)
+        if out is not None:
+            new["iterations"] += out["iterations"]
+            new["changes"] = out["changes"] + new["changes"]
+            new["stuck"] = {**{n: t for n, t in out["stuck"].items() if n in new["failing"]}, **new["stuck"]}
+        else:
+            new["changes"] = changes + new["changes"]
+        out = new
+        if out["status"] != "converged" or (not settled and turn):
+            break
+    if out["status"] == "converged":
+        out["status"] = "not converged"
+        bench.log("  steel and concrete sizes still change each other: raise steel.rounds in loop.yaml")
+    return {**out, "listed": listed}
 
 
 def _same(a: dict, b: dict) -> bool:
@@ -225,11 +266,12 @@ def result_text(r: LoopResult) -> str:
     columns = r.columns["UniqueName"].nunique() if r.columns is not None else 0
     column_names = set(r.columns["UniqueName"].astype(str)) if r.columns is not None else set()
     bad = sum(n in column_names for n in r.failing)
+    bad_beams = len(r.failing) - bad - (len(r.steel.failing) if r.steel is not None else 0)
     lines = [f"# Design loop: {r.title}", "",
              "These sizes are a proposal. `osd accept-sizes` writes them to `sizes.yaml`.", "",
              "| | |", "|---|---|",
              f"| Status | {r.status} after {r.iterations} iterations |",
-             f"| Beams | {beams} designed, {len(r.failing) - bad} failing |",
+             f"| Beams | {beams} designed, {bad_beams} failing |",
              f"| Columns | {columns} designed, {bad} failing |",
              f"| Section changes | {len(r.changes)} in all; {len(r.resized)} members end with another size |",
              f"| Drift of the final sizes | {'not checked' if r.drift is None else 'FAILS' if r.drift_failures else 'every check passes'}"
@@ -237,6 +279,9 @@ def result_text(r: LoopResult) -> str:
              f"| Walls | {r.wall_note or 'not designed in the loop'} |",
              f"| Concrete | {sum(v0.values()):.1f} m3 before, {sum(v1.values()):.1f} m3 after ("
              + ", ".join(f"{k} {v0[k]:.1f} to {v1[k]:.1f}" for k in v0 if v0[k] or v1[k]) + "), joint to joint |",
+             *([f"| Steel members | {len(r.steel.table)} designed, {len(r.steel.failing)} failing; "
+                f"{sum(r.tonnes_before.values()):.2f} t before, {sum(r.tonnes_after.values()):.2f} t after, without connections |"]
+               if r.steel is not None else []),
              f"| Ax and rho used | {_ax_text(r.ax) or 'Ax 1.0'}; rho {r.rho_used:.3f} |", ""]
     if r.notes:
         lines += ["## To decide", "", *(f"- {n}" for n in r.notes), ""]
@@ -258,7 +303,7 @@ def result_text(r: LoopResult) -> str:
     lines += [f"| {a} | {b} | {_names(names)} |" for (a, b), names in sorted(groups.items())]
     if not groups:
         lines.append("| | | no member changed |")
-    reasons = Counter(c.reason.split(" (")[0] if c.reason.startswith("grow for drift") else c.reason for c in r.changes)
+    reasons = Counter(c.reason.split(" (")[0] if c.reason.startswith(("grow for drift", "lightest", "the heaviest")) else c.reason for c in r.changes)
     kinds: Counter = Counter()
     for reason, n in reasons.items():
         kinds["same size as another member of its line, or not smaller than the column above"
@@ -299,6 +344,8 @@ def write_proposal(result: LoopResult, folder) -> dict[str, Path]:
         writer.writerow(["No.", "Member", "From", "To", "Reason"])
         writer.writerows([k, c.member, c.old, c.new, c.reason] for k, c in enumerate(result.changes, 1))
     ratios = member_ratios(result.beams, result.columns) if len(result.beams) else {}
+    if result.steel is not None:
+        ratios |= {n: {k: v[0] for k, v in c.ratios.items()} for n, c in result.steel.checks.items()}
     sizes = pd.DataFrame([{"Member": n, "Before": result.before[n], "After": result.after[n],
                            "Changed": "yes" if n in resized else "", "Governing check": max(q, key=q.get) if q else "",
                            "Ratio": round(max(q.values()), 3) if q else None, "Fails": result.failing.get(n, "")}

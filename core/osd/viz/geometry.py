@@ -24,14 +24,22 @@ class Solid:
     edges: np.ndarray
 
 
+def _cap(n: int) -> np.ndarray:
+    """Triangles over the end of a section. An I-shape (12 corners, in the order of ``Shape.outline``) is three plates."""
+    if n == 12:
+        return np.array([[0, 1, 10], [0, 10, 11], [2, 3, 8], [2, 8, 9], [4, 5, 6], [4, 6, 7]])
+    return np.array([[0, a, a + 1] for a in range(1, n - 1)])
+
+
 def _prism(ring: np.ndarray, along: np.ndarray):
     """A closed prism from its first end (n, 3) and the vector to the other end."""
     n = len(ring)
     k, m = np.arange(n), (np.arange(n) + 1) % n
     sides = np.concatenate([np.stack([k, m, m + n], 1), np.stack([k, m + n, k + n], 1)])
-    caps = np.array([[0, a + 1, a] for a in range(1, n - 1)] + [[n, n + a, n + a + 1] for a in range(1, n - 1)])
+    cap = _cap(n)
+    caps = np.concatenate([cap[:, ::-1], cap + n])
     edges = np.concatenate([np.stack([k, m], 1), np.stack([k + n, m + n], 1)] +
-                           ([np.stack([k, k + n], 1)] if n <= 4 else []))
+                           ([np.stack([k, k + n], 1)] if n != ROUND else []))
     return np.concatenate([ring, ring + along]), np.concatenate([sides, caps]), edges
 
 
@@ -43,15 +51,18 @@ def _sweep(rings: np.ndarray):
     a, b = (at + k).ravel(), (at + (k + 1) % n).ravel()
     sides = np.concatenate([np.stack([a, b, b + n], 1), np.stack([a, b + n, a + n], 1)])
     end = (m - 1) * n
-    caps = np.array([[0, q + 1, q] for q in range(1, n - 1)] + [[end, end + q, end + q + 1] for q in range(1, n - 1)])
-    edges = [np.stack([k + q, (k + 1) % n + q], 1) for q in (0, end)] + ([np.stack([a, a + n], 1)] if n <= 4 else [])
+    cap = _cap(n)
+    caps = np.concatenate([cap[:, ::-1], cap + end])
+    edges = [np.stack([k + q, (k + 1) % n + q], 1) for q in (0, end)] + ([np.stack([a, a + n], 1)] if n != ROUND else [])
     return rings.reshape(-1, 3), np.concatenate([sides, caps]), np.concatenate(edges)
 
 
 def section_ring(b: Building, f: Frame) -> np.ndarray:
     """Corners of the section in local (2, 3) about the line of the joints."""
     s = b.sections[f.section]
-    if s.circular:
+    if s.steel and s.shape.outline:
+        ring = np.array(s.shape.outline)
+    elif s.circular:
         t = np.linspace(0, 2 * np.pi, ROUND, endpoint=False)
         ring = np.stack([np.cos(t), np.sin(t)], 1) * s.depth / 2
     else:

@@ -16,6 +16,7 @@ beam_schedule: true
 column_schedule: true
 wall_schedule: true      # when the design has walls
 slab_schedule: true      # when the design has slab panels
+steel_schedule: true     # when the model has steel members
 stories: []              # blank: all; else a list, e.g. [2F, 3F]
 
 # Framing plans
@@ -31,7 +32,7 @@ wall_section_scale: 50
 beam_schedule_size: 1.25 # the sdt schedule text is 2.0 mm high; 1.25 prints it at 2.5 mm
 
 # Sheet numbers: the first of each series
-sheets: {plans: S-201, columns: S-301, slabs: S-321, walls: S-331, beams: S-401}
+sheets: {plans: S-201, columns: S-301, slabs: S-321, walls: S-331, steel: S-351, beams: S-401}
 
 # Notes in the panel of the plan and schedule sheets. {slab} is the slab thickness of the floor.
 plan_notes:
@@ -41,6 +42,9 @@ plan_notes:
 beam_notes:
   - "THRU L / R: THE SUPPORT BARS AT THE LEFT / RIGHT END RUN THROUGH THE COLUMN INTO THE NEXT GIRDER."
   - SEE THE TYPICAL BEAM DETAIL FOR CUT-OFFS, LAPS, HOOKS AND STIRRUP TYPES.
+steel_notes:
+  - "CONNECTIONS ARE NOT SHOWN: DESIGN THEM FOR THE END FORCES OF THE SCHEDULE (LRFD)."
+  - "END FORCES ARE THE LARGEST OF EACH, NOT ALL AT ONE TIME. V2 AND M3: ALONG THE DEPTH AND ABOUT THE STRONG AXIS."
 column_notes:
   - SEE THE TYPICAL COLUMN DETAILS FOR LAPS, HOOKS AND TIE SPACING AT THE JOINTS.
 

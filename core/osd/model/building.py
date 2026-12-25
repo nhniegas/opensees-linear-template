@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from osd.model import curve
+from osd.steel import shapes
 
 G = 9806.65          # mm/s2, the value ETABS uses for mass from weight
 
@@ -36,6 +37,23 @@ class Material:
 
 
 @dataclass
+class Steel:
+    """Structural steel: NSCP chapter 5 takes E as 200 000 MPa."""
+
+    name: str
+    fy: float
+    fu: float
+    E: float = 200000.0
+    nu: float = 0.3
+    weight: float = shapes.STEEL      # N/mm3
+    steel = True
+
+    @property
+    def Gs(self) -> float:
+        return self.E / (2.0 * (1.0 + self.nu))
+
+
+@dataclass
 class Section:
     """A solid rectangular (width x depth) or circular (depth = diameter) section."""
 
@@ -47,6 +65,11 @@ class Section:
     fy: float = 414.0
     fys: float = 414.0
     cover: float = 40.0
+    steel = False
+
+    @property
+    def size(self) -> str:
+        return f"{self.depth:.0f} dia." if self.circular else f"{self.width:.0f} x {self.depth:.0f}"
 
     @property
     def area(self) -> float:
@@ -65,11 +88,47 @@ class Section:
         return self.area * (0.9 if self.circular else 5.0 / 6.0)
 
     @property
+    def shear_areas(self) -> tuple[float, float]:
+        """Along local 2 and along local 3."""
+        return self.shear_area, self.shear_area
+
+    def line_weight(self, material) -> float:
+        """N/mm."""
+        return self.area * material.weight
+
+    @property
     def j(self) -> float:
         if self.circular:
             return 2 * self.i33
         a, b = max(self.width, self.depth), min(self.width, self.depth)
         return a * b ** 3 * (1 / 3 - 0.21 * b / a * (1 - (b / a) ** 4 / 12))
+
+
+@dataclass
+class SteelSection:
+    """A steel shape, its depth along local 2. Its name says shape and steel: ``W14X90_A992``."""
+
+    name: str
+    material: str
+    shape: shapes.Shape
+    steel = True
+
+    @property
+    def size(self) -> str:
+        return self.shape.name
+
+    width = property(lambda self: self.shape.bf)
+    depth = property(lambda self: self.shape.d)
+    circular = property(lambda self: self.shape.kind == "round")
+    area = property(lambda self: self.shape.A)
+    i33 = property(lambda self: self.shape.Ix)
+    i22 = property(lambda self: self.shape.Iy)
+    j = property(lambda self: self.shape.J)
+    shear_areas = property(lambda self: (self.shape.As2, self.shape.As3))
+
+    def line_weight(self, material) -> float:
+        """N/mm: a tube weighs with its nominal wall, not with its design wall."""
+        return self.shape.weight * material.weight / shapes.STEEL
 
 
 @dataclass
@@ -199,8 +258,8 @@ class Building:
         self.base = 0.0
         self.stories: list[Story] = []                 # lowest first, the base left out
         self.grids: dict[str, dict[str, float]] = {"x": {}, "y": {}}
-        self.materials: dict[str, Material] = {}
-        self.sections: dict[str, Section] = {}
+        self.materials: dict[str, Material | Steel] = {}
+        self.sections: dict[str, Section | SteelSection] = {}
         self.patterns: dict[str, Pattern] = {}
         self.frames: dict[str, Frame] = {}
         self.walls: dict[str, Wall] = {}
@@ -251,6 +310,28 @@ class Building:
     def section(self, name: str, material: str, width: float, depth: float, **more) -> None:
         self.sections[name] = Section(name, material, float(width), float(depth), **more)
 
+    def steel(self, name: str, fy: float, fu: float, **more) -> None:
+        """A structural steel, MPa. Members take it by the name of their section: ``W14X90_<name>``."""
+        self.materials[name] = Steel(name, float(fy), float(fu), **more)
+
+    def steel_section(self, name: str, shape: str, material: str) -> None:
+        """A steel section under a name of its own. ``W14X90_A992`` needs no definition."""
+        if not getattr(self.materials[material], "steel", False):
+            raise ValueError(f"{name}: {material} is not a steel")
+        self.sections[name] = SteelSection(name, material, shapes.shape(shape))
+
+    def is_steel(self, section: str) -> bool:
+        """Whether a section is of steel; one named by its shape and steel is defined on the way."""
+        if section not in self.sections:
+            found = shapes.split_name(section, [m.name for m in self.materials.values() if getattr(m, "steel", False)])
+            if found is None:
+                return False
+            self.steel_section(section, *found)
+        return self.sections[section].steel
+
+    def _mods(self, kind: str, section: str) -> dict[str, float]:
+        return {} if self.is_steel(section) else dict(self.default_mods[kind])
+
     def pattern(self, name: str, kind: str, self_weight: float = 0.0) -> None:
         self.patterns[name] = Pattern(name, kind, self_weight)
 
@@ -258,13 +339,13 @@ class Building:
     def column(self, name: str, at, story: str, section: str, bottom: float | None = None, **more) -> Frame:
         x, y = self.point(at)
         z = self.level(story)
-        more.setdefault("mods", dict(self.default_mods["column"]))
+        more.setdefault("mods", self._mods("column", section))
         return self._add(Frame(name, "column", story,
                                (x, y, self.below(story) if bottom is None else bottom), (x, y, z), section, **more))
 
     def beam(self, name: str, start, end, story: str, section: str, pinned: bool = False, **more) -> Frame:
         (x1, y1), (x2, y2), z = self.point(start), self.point(end), self.level(story)
-        more.setdefault("mods", dict(self.default_mods["beam"]))
+        more.setdefault("mods", self._mods("beam", section))
         more.setdefault("cardinal", 8)
         if pinned:
             more.setdefault("release_i", "T M2 M3")
@@ -295,7 +376,7 @@ class Building:
             points = [(x, y, z) for x, y in curve.arc((x1, y1), middle, (x2, y2), given)]
         if "mods" not in more:
             # its torsion holds it up (equilibrium torsion), so GJ stays, cracked as much as its EI: ACI R6.3.1.1
-            mods = dict(self.default_mods["beam"])
+            mods = self._mods("beam", section)
             more["mods"] = {**mods, "J": mods.get("I33", 1.0)} if rise is None else mods
         more.setdefault("cardinal", 8)
         if pinned:
@@ -334,7 +415,7 @@ class Building:
     def _add(self, frame: Frame) -> Frame:
         if frame.name in self.frames:
             raise ValueError(f"Two frames are named {frame.name!r}")
-        if frame.section not in self.sections:
+        if not self.is_steel(frame.section) and frame.section not in self.sections:
             raise ValueError(f"{frame.name}: section {frame.section!r} is not defined")
         if frame.length < 1.0:
             raise ValueError(f"{frame.name}: no length")

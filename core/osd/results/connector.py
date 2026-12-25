@@ -59,7 +59,7 @@ class ModelTables:
                 raise RuntimeError(f"No table {name!r} in this model")
             self._cache[name] = build(self)
         table = self._cache[name]
-        if table.empty and name not in ("Shell Uniform Load Sets",):
+        if table.empty and name not in MAY_BE_EMPTY:
             raise RuntimeError(f"Table {name!r} is empty")
         return table.copy()
 
@@ -121,7 +121,11 @@ class ModelTables:
         return pd.DataFrame([{"Tower": "T1", "Story": s.name, "Height": z[k + 1] - z[k]}
                              for k, s in enumerate(self.b.stories)][::-1])
 
-    # ---- properties ----
+    # ---- properties: those of steel members stay out, so that sdt has no concrete section for them ----
+    @property
+    def concrete(self) -> list:
+        return [s for s in self.b.sections.values() if not s.steel]
+
     def _is_beam(self, section: str) -> bool:
         kinds = {f.kind for f in self.b.frames.values() if f.section == section}
         return "beam" in kinds if kinds else not section.startswith("C")
@@ -129,18 +133,18 @@ class ModelTables:
     def _rectangular(self) -> pd.DataFrame:
         return pd.DataFrame([{"Name": s.name, "Material": s.material, "t3": s.depth, "t2": s.width,
                               "DesignType": "Beam" if self._is_beam(s.name) else "Column"}
-                             for s in self.b.sections.values() if not s.circular],
+                             for s in self.concrete if not s.circular],
                             columns=["Name", "Material", "t3", "t2", "DesignType"])
 
     def _circular(self) -> pd.DataFrame:
         return pd.DataFrame([{"Name": s.name, "Material": s.material, "t3": s.depth, "DesignType": "Column"}
-                             for s in self.b.sections.values() if s.circular],
+                             for s in self.concrete if s.circular],
                             columns=["Name", "Material", "t3", "DesignType"])
 
     def _beam_bars(self) -> pd.DataFrame:
         rows = [{"Name": s.name, "RebarMatL": f"fy{s.fy:g}", "RebarMatC": f"fy{s.fys:g}", "TopCover": BEAM_COVER,
                  "BotCover": BEAM_COVER, "TopIEndArea": 0.0, "TopJEndArea": 0.0, "BotIEndArea": 0.0,
-                 "BotJEndArea": 0.0} for s in self.b.sections.values() if self._is_beam(s.name)]
+                 "BotJEndArea": 0.0} for s in self.concrete if self._is_beam(s.name)]
         return pd.DataFrame(rows, columns=["Name", "RebarMatL", "RebarMatC", "TopCover", "BotCover", "TopIEndArea",
                                            "TopJEndArea", "BotIEndArea", "BotJEndArea"])
 
@@ -151,13 +155,13 @@ class ModelTables:
                  "NumBars2Dir": None if s.circular else 5, "NumBarsCirc": 8 if s.circular else None,
                  "BarSizeLong": "20", "BarSizeCorn": "20", "BarSizeConf": "10", "SpacingConf": 150,
                  "NumCBars3": 3, "NumCBars2": 3}
-                for s in self.b.sections.values() if not self._is_beam(s.name)]
+                for s in self.concrete if not self._is_beam(s.name)]
         return pd.DataFrame(rows, columns=["Name", "RebarMatL", "RebarMatC", "ReinfConfig", "IsSpiral", "IsDesigned",
                                            "Cover", "NumBars3Dir", "NumBars2Dir", "NumBarsCirc", "BarSizeLong",
                                            "BarSizeCorn", "BarSizeConf", "SpacingConf", "NumCBars3", "NumCBars2"])
 
     def _rebar(self) -> pd.DataFrame:
-        values = sorted({v for s in self.b.sections.values() for v in (s.fy, s.fys)})
+        values = sorted({v for s in self.concrete for v in (s.fy, s.fys)})
         return pd.DataFrame({"Material": [f"fy{v:g}" for v in values], "Fy": values})
 
     def slab_section(self, slab) -> str:
@@ -345,6 +349,12 @@ class _Model:
         return 0
 
 
+# without slabs, or without concrete beams or columns: these come with their headings and no rows
+MAY_BE_EMPTY = ("Shell Uniform Load Sets", "Floor Object Connectivity", "Slab Property Definitions", "Area Assignments - Section Properties",
+                "Area Load Assignments - Uniform", "Frame Section Property Definitions - Concrete Rectangular",
+                "Frame Section Property Definitions - Concrete Beam Reinforcing",
+                "Frame Section Property Definitions - Concrete Column Reinforcing", "Material Properties - Concrete Data",
+                "Material Properties - Rebar Data")
 _TABLES = {
     "Beam Object Connectivity": lambda t: t._frames("beam"),
     "Column Object Connectivity": lambda t: t._frames("column"),
@@ -353,7 +363,7 @@ _TABLES = {
     "Story Definitions": lambda t: t._stories(),
     "Joint Assignments - Restraints": lambda t: t._supports(),
     "Frame Assignments - Section Properties": lambda t: t._by_frame(
-        lambda f: {"Shape": "Concrete Circle" if t.b.sections[f.section].circular else "Concrete Rectangular",
+        lambda f: {"Shape": "Steel" if t.b.sections[f.section].steel else "Concrete Circle" if t.b.sections[f.section].circular else "Concrete Rectangular",
                    "AutoSelect": "N.A.", "SectProp": f.section}),
     "Frame Assignments - Insertion Point": lambda t: t._by_frame(
         lambda f: {"CardinalPt": CARDINAL.get(f.cardinal, str(f.cardinal)), "Mirror2": "No", "Mirror3": "No",
@@ -370,7 +380,7 @@ _TABLES = {
     "Frame Section Property Definitions - Concrete Column Reinforcing": lambda t: t._column_bars(),
     "Frame Section Property Definitions - Summary": lambda t: pd.DataFrame({"Name": list(t.b.sections)}),
     "Material Properties - Concrete Data": lambda t: pd.DataFrame(
-        [{"Material": m.name, "Fc": m.fc} for m in t.b.materials.values()]),
+        [{"Material": m.name, "Fc": m.fc} for m in t.b.materials.values() if not getattr(m, "steel", False)], columns=["Material", "Fc"]),
     "Material Properties - Rebar Data": lambda t: t._rebar(),
     "Slab Property Definitions": lambda t: pd.DataFrame(
         [{"Name": n, "Thickness": h} for n, h in {t.slab_section(s): s.thickness for s in t.b.slabs.values()}.items()],

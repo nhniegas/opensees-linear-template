@@ -54,7 +54,8 @@ def governing(design, seismic: bool = True, per: int = 1) -> dict[str, list[str]
 
     return {"beams": pick(beams, "Beam", ["Type", "Section"], ["Flexure D/C", "Shear D/C"]),
             "columns": pick(columns, "Column", ["Section"], ["P-M D/C", "Shear D/C"]),
-            "joints": pick(joints, "Joint", ["Status"], ["Joint shear D/C"])}
+            "joints": pick(joints, "Joint", ["Status"], ["Joint shear D/C"]),
+            "steel": pick(facts.steel(design), "Member", ["Kind", "Shape"], ["Strength D/C", "Shear D/C", "Deflection ratio"])}
 
 
 # ---- the sheets ----
@@ -155,6 +156,30 @@ def _short(text) -> str:
     return word if word in ("PASS", "FAIL", "N/A") else "FAIL"
 
 
+def steel_pdf(design, names: list[str], out: Path, building) -> Path:
+    """Steel members, NSCP chapter 5."""
+    from osd.steel.sheet import member_tables
+    from utilities._calc_report import MemberReport, ReportTable, build_calc_report, number
+
+    s, summary = design.steel, facts.steel(design).set_index("Member")
+    members = []
+    for name in names:
+        row = summary.loc[name]
+        tables = [ReportTable(t.title, t.header, t.rows, "p{75mm}p{90mm}" if len(t.header) == 2 else "", t.note)
+                  for t in member_tables(s, name, building)]
+        result = "PASS" if row["Passes"] else "FAIL"
+        members.append(MemberReport(f"{row['Kind']} {name}, {row['Shape']} {row['Steel']}",
+                                    [name, row["Shape"], number(row["Strength D/C"]), number(row["Shear D/C"]), result], tables))
+    o = s.options
+    information = [("Design code", "NSCP 2015 chapter 5 (AISC 360-10), LRFD"), ("Members reported", len(members)),
+                   ("Values shown", "The governing combination and section of each check"),
+                   ("Slab as a brace of the top flange", "Yes" if o.slab_braces_beams else "No"),
+                   ("Not covered", "Connections; seismic detailing of steel frames; notional loads (NSCP 503)")]
+    return _written(out, lambda path: build_calc_report(
+        "Steel Member Calculations (NSCP 2015)", information, ["Member", "Shape", "Strength D/C", "Shear D/C", "Result"], members, path,
+        "p{34mm}p{38mm}p{28mm}p{28mm}p{20mm}", command="osd report", member_pages=True))
+
+
 def wall_pdf(designs, inputs_of, out: Path) -> Path:
     """``designs``: (wall, special, legs, StoryDesign) of sdt; ``inputs_of(wall)``: its WallInputs."""
     from design.concrete.wall_report import export_wall_pdf
@@ -181,13 +206,14 @@ def _written(out: Path, write) -> Path:
 
 def write_calculations(design, options, folder: Path, title: str = "", members: dict[str, list[str]] | None = None,
                        per: int = 1, walls: tuple | None = None, slabs: tuple | None = None,
-                       log=lambda text: None) -> list[Path]:
+                       log=lambda text: None, building=None) -> list[Path]:
     """The sheets of the members named in ``members`` ({"beams": [...], "columns": [...],
     "joints": [...]}), or of the governing ones of each section."""
     chosen = members if members is not None else governing(design, options.smrf, per)
     known = {"beams": set(design.beams["UniqueName"].astype(str)) if design.beams is not None else set(),
              "columns": set(design.columns["UniqueName"].astype(str)) if design.columns is not None else set(),
-             "joints": set(design.joints["Joint_Point"].astype(str)) if design.joints is not None else set()}
+             "joints": set(design.joints["Joint_Point"].astype(str)) if design.joints is not None and len(design.joints) else set(),
+             "steel": set(design.steel.checks) if getattr(design, "steel", None) is not None else set()}
     for kind, names in chosen.items():
         if kind not in known:
             raise ValueError(f"{kind}: calculation sheets are made for {', '.join(known)}")
@@ -199,7 +225,8 @@ def write_calculations(design, options, folder: Path, title: str = "", members: 
     for kind, words, write in (
             ("beams", "Beam", lambda n, p: beam_pdf(design, n, p, options.smrf, options.gravity_combo)),
             ("columns", "Column", lambda n, p: column_pdf(design, n, p, options)),
-            ("joints", "Joint", lambda n, p: joint_pdf(design, n, p))):
+            ("joints", "Joint", lambda n, p: joint_pdf(design, n, p)),
+            ("steel", "Steel", lambda n, p: steel_pdf(design, n, p, building))):
         if chosen.get(kind):
             log(f"{words} calculations: {len(chosen[kind])}")
             out.append(write([str(n) for n in chosen[kind]], folder / f"{name}{words} calculations.pdf"))

@@ -31,16 +31,17 @@ def define_section(b: Building, name: str) -> None:
     from etabs_api.workflows.model_setup import KSI_TO_MPA, KSI_TO_MPA_CONCRETE
     from etabs_api.workflows.sections import parse_section
 
-    if name in b.sections:
+    if name in b.sections or b.is_steel(name):
         return
     size = parse_section(name)
     if size is None:
         raise ValueError(f"Section {name!r} is not defined and its name does not say its size")
-    material = next((m.name for m in b.materials.values() if m.name.upper() == size.concrete), None) or next(
-        (m.name for m in b.materials.values() if grade_tag("C", m.fc, KSI_TO_MPA_CONCRETE) == size.concrete), None)
+    concretes = [m for m in b.materials.values() if not getattr(m, "steel", False)]
+    material = next((m.name for m in concretes if m.name.upper() == size.concrete), None) or next(
+        (m.name for m in concretes if grade_tag("C", m.fc, KSI_TO_MPA_CONCRETE) == size.concrete), None)
     if material is None:
         raise ValueError(f"Section {name!r}: no concrete {size.concrete} in the model")
-    alike = [s for s in b.sections.values() if grade_tag("G", s.fy, KSI_TO_MPA) == size.rebar]
+    alike = [s for s in b.sections.values() if not s.steel and grade_tag("G", s.fy, KSI_TO_MPA) == size.rebar]
     if not alike:
         raise ValueError(f"Section {name!r}: no section of the model has {size.rebar} bars")
 
@@ -103,12 +104,23 @@ def member_sizes(b: Building) -> dict[str, str]:
 
 
 def concrete_volume(b: Building) -> dict[str, float]:
-    """m3 by kind: section area times the length between joints (the joints are counted twice)."""
+    """m3 of concrete by kind: section area times the length between joints (the joints are counted twice)."""
     out = {"beam": 0.0, "column": 0.0, "wall": 0.0}
     for f in b.frames.values():
-        out[f.kind] += b.sections[f.section].area * f.length / 1e9
+        if not b.sections[f.section].steel:
+            out[f.kind] += b.sections[f.section].area * f.length / 1e9
     for w in b.walls.values():
         out["wall"] += math.dist(w.a, w.b) * (w.z1 - w.z0) * w.thickness / 1e9
+    return out
+
+
+def steel_weight(b: Building) -> dict[str, float]:
+    """Tonnes by kind, joint to joint, without connections."""
+    out: dict[str, float] = {}
+    for f in b.frames.values():
+        s = b.sections[f.section]
+        if s.steel:
+            out[f.kind] = out.get(f.kind, 0.0) + s.line_weight(b.materials[s.material]) * f.length / 9.80665e3
     return out
 
 

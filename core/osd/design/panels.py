@@ -56,6 +56,22 @@ class WallDesign:
         return [out[n] for n in sorted(out)]
 
 
+def _as_concrete(b, story: str, section) -> tuple[float, float]:
+    """(depth, f'c) of the concrete beam with a slab on both sides that is as stiff as a steel beam alone: sdt takes the
+    beams for its alpha_f (NSCP 408.10.2.7) as concrete. The steel beam is not composite."""
+    from design.concrete.slabs.ddm import flanged_inertia
+
+    slab = next((s for s in b.slabs.values() if s.story == story and not s.opening), None)
+    if slab is None:
+        return section.depth, 28.0
+    m = b.materials[slab.material]
+    wanted, low, high = b.materials[section.material].E * section.i33 / m.E, slab.thickness, 5000.0
+    for _ in range(40):
+        middle = (low + high) / 2
+        low, high = (middle, high) if flanged_inertia(section.width, middle, slab.thickness, 2) < wanted else (low, middle)
+    return high, m.fc
+
+
 def slab_model(b) -> tuple[list, list, list[str]]:
     """The slabs and the beam and wall lines under them, as sdt reads them from ETABS."""
     from design.concrete.slabs.panels import SlabArea, Support
@@ -76,8 +92,8 @@ def slab_model(b) -> tuple[list, list, list[str]]:
     for f in b.frames.values():
         if f.kind == "beam" and f.level:
             q = b.sections[f.section]
-            supports += [Support(f.name, f.story, f.i[2], a[:2], c[:2], q.width, q.depth, "beam",
-                                 b.materials[q.material].fc) for a, c, *_ in f.pieces]
+            depth, fc = (q.depth, b.materials[q.material].fc) if not q.steel else _as_concrete(b, f.story, q)
+            supports += [Support(f.name, f.story, f.i[2], a[:2], c[:2], q.width, depth, "beam", fc) for a, c, *_ in f.pieces]
     for w in b.walls.values():
         supports.append(Support(w.name, w.story, w.z1, tuple(w.a), tuple(w.b), w.thickness, w.z1 - w.z0, "wall",
                                 b.materials[w.material].fc))

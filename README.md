@@ -1,9 +1,10 @@
 # OpenSees linear design template
 
-Linear static and response spectrum analysis of reinforced concrete buildings in OpenSeesPy, with member design to
+Linear static and response spectrum analysis of reinforced concrete buildings, with steel members where wanted, in OpenSeesPy, with member design to
 **NSCP 2015**: from a building written in Python to the report and the drawings, without ETABS.
 
-It covers concrete frames and shear walls, membrane slabs and rigid diaphragms. The design rules are those of
+It covers concrete frames and shear walls, wide-flange and tube steel members, curved beams, membrane slabs and rigid
+diaphragms. The design rules for concrete are those of
 [structural-design-toolkit](https://github.com/nhniegas/structural-design-toolkit) (sdt), copied unchanged into
 `core/sdt`. ETABS is used only to check the template; a job does not need it.
 
@@ -55,7 +56,7 @@ report_template: "C:/....docx"   # without it: a plain report
 |---|---|
 | `osd check` | loose ends, beams that just miss each other, lost load, supports |
 | `osd analyze` | periods, base shears, Ax and rho, equilibrium, modal mass |
-| `osd design` | beams, columns, joints, slabs and walls with their present sizes; irregularity; drift |
+| `osd design` | beams, columns, joints, slabs, walls and steel members with their present sizes; irregularity; drift |
 | `osd irregularity` | NSCP Tables 208-9 and 208-10 and what follows from them |
 | `osd loop` | resizes members until they pass, then for drift; proposes sizes |
 | `osd accept-sizes` | writes the proposed sizes to `sizes.yaml` |
@@ -99,6 +100,38 @@ has one of each kind.
 - A slab with a curved edge is designed on its bounding rectangle, and flagged.
 - Dimensions of the curve (radius, centre) are not put on the plans.
 
+## Steel members
+
+```python
+b.steel("A992", 345, 450)                                                          # name, Fy, Fu in MPa
+b.column("2F-C4A", ("D", "1"), "2F", "W14X90_A992")                                # shape_steel is the section name
+b.beam("2FBY-1", (16667, "1"), (16667, "2"), "2F", "W18X50_A992", pinned=True)      # pinned: a shear connection
+b.curved_beam("2FGX-3", ("C", "2"), ("D", "2"), "2F", "W24X146_A992", through=(18000, 8000))
+```
+
+| Shape | Name |
+|---|---|
+| W, HP, M, rectangular and round HSS, Pipe | as in the AISC tables: `W14X90`, `HSS14X6X1/2`, `HSS16X0.375`, `Pipe8STD` |
+| rolled and built-up I in mm, d x bf x tw x tf | `H_400X200X8X13`, `BH_600X250X10X16` |
+| rectangular tube in mm, design wall 0.93 t or the whole wall | `RHS_200X100X6`, `RHSS_200X100X6` |
+
+`osd design` checks each member to NSCP Chapter 5 (AISC 360-10), LRFD: local buckling, compression with slender elements,
+tension, bending about both axes with lateral-torsional buckling, shear, axial force with bending, deflection, and torsion
+(with warping of I-shapes, AISC Design Guide 9). The forces in one check belong to one combination. The results are in
+`steel.csv`, the report, the calculation PDF, the review page and a schedule sheet. The strengths are the same as in the AISC
+design examples, and as in the steel module of sdt.
+
+- **Connections are not designed.** `steel_end_forces.csv` and the schedule sheet give the governing forces at both ends.
+- **Unbraced lengths** are read from the model: a beam is held where another member meets it, a column at its floors. Whether
+  the slab holds the top flange is the engineer's to say: `steel: slab_braces_beams` in `design.yaml`, false at the start.
+  K is 1.0. Give `members` there for other values.
+- **Deflection limits**: L/360 live and L/240 total at the start. NSCP 512.3 gives no numbers: confirm them.
+- **`osd loop`** takes the lightest section that passes from the lists of the job (`steel:` in `loop.yaml`), of the same family
+  as the one in the model. With an empty list the size stays. It sizes steel for strength and deflection, not for story drift.
+- The steel beam is not composite with the slab. For the slab design it counts as the concrete beam of the same stiffness.
+- **Not checked yet**: seismic detailing of steel frames (NSCP Chapter 5, Part 2A; AISC 341), notional loads and reduced
+  stiffness (NSCP 503), the joint between a steel beam and a concrete column. `osd check` warns of moment-connected steel.
+
 ## Going through a model: `osd review`
 
 `osd review --open` makes `output/review/review.html`. It is one file that needs no internet and no Python: double-click it, or
@@ -126,6 +159,7 @@ each measured against the largest force of that member and case.
 | `t34`: 4 levels, frame, 149 members | 0.1 % | 99.97 % |
 | `wall1`: 4 levels, frame and shear walls, 84 members | 1.4 % | 74 % |
 | `curve1`: 2 levels, curved girder, curved cantilever and arch, 30 members | 0.3 % without wind (wind 3.3 %) | 77 % (91 % without wind) |
+| `steel1`: 2 levels, concrete frame with a steel bay and a steel girder curved in plan, 42 members | 0.1 % | 99 % (the rest: 3.4 % apart in the torsion of six columns) |
 | a full-size frame of 2,602 members (not in this repository) | 0.7 % | 92 % (95 % of the forces over a quarter of the largest, away from its basement wall) |
 | a full-size frame of 2,728 members (not in this repository) | 0.2 % | 91 % (97 %) |
 | a full-size frame of 2,521 members (not in this repository) | 0.1 % | 92 % without wind (earthquake 98 %, gravity 83 %) |
@@ -180,7 +214,7 @@ table and the loop give the use of the **section's limits** (most steel, most sh
 
 ## Not covered
 
-Steel, slabs as shells, foundations (reactions are given), nonlinear analysis, search for the cheapest frame. Slab panels
+Steel connections, steel seismic systems, braces and trusses, slabs as shells, foundations (reactions are given), nonlinear analysis, search for the cheapest frame. Slab panels
 are designed whole: the slab around an opening is detailed by hand. The least wind load of NSCP 207B.4.7 is compared in the
 report, not run as a load case.
 
@@ -188,4 +222,4 @@ report, not run as a load case.
 
 The template is under the MIT licence (`LICENSE`), as is the design code in `core/sdt`.
 OpenSeesPy is free for research, education and internal use. A commercial product or service that uses it needs a licence
-from its authors: the MIT licence here does not change that.
+from its authors: the MIT licence here does not change that. The AISC section properties come from the package steelpy.

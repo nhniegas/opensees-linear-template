@@ -20,6 +20,7 @@ def sheets(analysis, design=None, irregularity=None, drift=None, seismic: bool =
                                       columns=["Status", "Item", "Where", "Detail", "Worst D/C"]),
            "Levels": facts.levels(analysis), "Sections": facts.sizes(analysis.building),
            "Area loads": facts.area_loads(analysis.building)}
+    out["Steel sections"] = facts.steel_sizes(analysis.building)
     if analysis.modes is not None:
         out["Modes"] = facts.modes(analysis)
         out["Static base shear"] = facts.seismic(analysis)
@@ -36,7 +37,8 @@ def sheets(analysis, design=None, irregularity=None, drift=None, seismic: bool =
                 words = "".join(c for c in i.name.split("(")[0] if c not in "[]:*?/\\'.").strip()
                 out[f"{group}{words}"[:31].strip()] = pd.DataFrame([[_number(v) for v in r] for r in i.rows],
                                                                    columns=i.headers)
-    for name, table in (("Beams", beams), ("Columns", columns), ("Joints", joints),
+    for name, table in (("Beams", beams), ("Columns", columns), ("Joints", joints), ("Steel members", facts.steel(design)),
+                        ("Steel end forces", design.steel.end_forces if getattr(design, "steel", None) is not None else None),
                         ("Walls", facts.walls(design)), ("Slabs", facts.slabs(design))):
         if table is not None:
             out[name] = table

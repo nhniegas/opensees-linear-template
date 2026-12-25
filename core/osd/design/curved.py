@@ -28,7 +28,7 @@ TENSION_SHARE = 0.01              # of f'c Ag: less tension than this is not cou
 def curved_table(connector) -> pd.DataFrame | None:
     """The joints of every curved beam and how far they go down under the deflection combinations."""
     b, mesh = connector.b, connector.mesh
-    beams = [f for f in b.frames.values() if f.curved]
+    beams = [f for f in b.frames.values() if f.curved and not b.sections[f.section].steel]
     if not beams:
         return None
     moves = {}

@@ -9,6 +9,7 @@ import yaml
 from osd import paths  # noqa: F401 - puts the sdt copy on the path
 from osd.design.members import DesignOptions
 from osd.results.drift import DriftOptions
+from osd.steel import shapes
 
 TEMPLATE = Path(__file__).with_name("loop.yaml")
 DEFAULT_YAML = TEMPLATE.read_text("utf-8")
@@ -42,13 +43,13 @@ def read_options(source=None) -> LoopOptions:
     given = source if isinstance(source, dict) else (
         yaml.safe_load(Path(source).read_text("utf-8")) or {} if source else {})
     values = yaml.safe_load(DEFAULT_YAML)
-    unknown = sorted(set(given) - set(values)) + [f"walls.{k}" for k in (given.get("walls") or {})
-                                                  if k not in values["walls"]]
+    unknown = sorted(set(given) - set(values)) + [f"{part}.{k}" for part in ("walls", "steel") for k in (given.get(part) or {})
+                                                  if k not in values[part]]
     if unknown:
         raise ValueError("loop.yaml: unknown keys " + ", ".join(unknown))
     for key, value in given.items():
-        if key == "walls":
-            values["walls"].update(value or {})
+        if key in ("walls", "steel"):
+            values[key].update({k: v for k, v in (value or {}).items() if v is not None})
         elif value is not None:
             values[key] = value            # ranges are taken as a whole: a family left out has none
     for family, spans in values["ranges"].items():
@@ -64,6 +65,12 @@ def read_options(source=None) -> LoopOptions:
         raise ValueError("loop.yaml: column_max_ratio is at least 1; beam_min_ratio is 0.3 (NSCP 418.6.2.1) to 1")
     if values["walls"]["decides"] not in ("displacement", "stress"):
         raise ValueError("loop.yaml: walls.decides is displacement or stress")
+    for kind in ("columns", "girders", "beams"):
+        for name in values["steel"][kind]:
+            try:
+                shapes.shape(str(name))
+            except (KeyError, ValueError) as error:
+                raise ValueError(f"loop.yaml: steel.{kind}: {name}: {error}") from error
     return LoopOptions(values)
 
 

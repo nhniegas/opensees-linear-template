@@ -101,6 +101,10 @@ def design_issues(design) -> list[Issue]:
             if len(reasons) > 1:
                 reasons.pop("CHECK FAILS", None)
             out.append(Issue("; ".join(reasons), str(name), str(rows["Story"].iloc[0])))
+    steel = getattr(design, "steel", None)
+    for name, c in steel.checks.items() if steel is not None else ():
+        if not c.passed:
+            out.append(Issue("; ".join(dict.fromkeys(_short(p) for p in c.problems)), name, steel.demands[name].story))
     for m in getattr(design, "slab_marks", None) or []:
         if not m.passed:
             out.append(Issue(f"Slab {m.name} at {m.story}: does not pass", "", m.story, at=f"{m.story} {m.name}"))
@@ -209,6 +213,9 @@ def _sheets(building, design, o: dict, work: Path, clouded: set) -> list[Sheet]:
             add(schedules.slab_pages(design.slab_marks, work, room), "slabs")
         if o["wall_schedule"] and getattr(design, "walls", None):
             add(schedules.wall_pages(design.walls, work, room, float(o["wall_section_scale"])), "walls")
+        steel = getattr(design, "steel", None)
+        if o["steel_schedule"] and steel is not None:
+            add(schedules.steel_pages(steel, building, work, room, chosen), "steel", o["steel_notes"])
         if o["beam_schedule"] and beams is not None and len(beams):
             add(schedules.beam_pages(beams, work, room, float(o["beam_schedule_size"]), order), "beams",
                 o["beam_notes"])

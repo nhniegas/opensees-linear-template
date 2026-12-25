@@ -67,8 +67,9 @@ def sizes(building) -> pd.DataFrame:
     found: dict[tuple, list] = defaultdict(lambda: [0, 0.0])
     for f in building.frames.values():
         s = building.sections[f.section]
-        size = f"{s.depth:.0f} dia." if s.circular else f"{s.width:.0f} x {s.depth:.0f}"
-        row = found[f.kind.capitalize(), f.section, size, building.materials[s.material].fc]
+        if s.steel:
+            continue
+        row = found[f.kind.capitalize(), f.section, s.size, building.materials[s.material].fc]
         row[0] += 1
         row[1] += s.area * f.length / 1e9
     for w in building.walls.values():
@@ -83,6 +84,20 @@ def sizes(building) -> pd.DataFrame:
         row[1] += area * s.thickness / 1e9
     out = [[*key, *row] for key, row in sorted(found.items())]
     return pd.DataFrame(out, columns=["Member", "Section", "Size (mm)", "f'c (MPa)", "Number", "Concrete (m3)"])
+
+
+def steel_sizes(building) -> pd.DataFrame:
+    """The steel sections in use with their members and weight, without connections."""
+    found: dict[tuple, list] = defaultdict(lambda: [0, 0.0, 0.0])
+    for f in building.frames.values():
+        s = building.sections[f.section]
+        if s.steel:
+            row = found[f.kind.capitalize(), s.shape.name, s.material, s.line_weight(building.materials[s.material]) / 9.80665 * 1e3]
+            row[0] += 1
+            row[1] += f.length / 1e3
+            row[2] += s.line_weight(building.materials[s.material]) * f.length / 9.80665e3
+    return pd.DataFrame([[*key, *row] for key, row in sorted(found.items())],
+                        columns=["Member", "Shape", "Steel", "kg/m", "Number", "Length (m)", "Weight (t)"])
 
 
 def slab_areas(building) -> dict[str, float]:
@@ -315,6 +330,8 @@ def _known(value: float) -> float:
 def columns(design) -> pd.DataFrame:
     """One row per column with its largest ratios over all combinations and both ends."""
     c = design.columns
+    if not len(c):
+        return pd.DataFrame()
     t = pd.DataFrame({"Column": c["UniqueName"].astype(str), "Story": c["Story"], "Section": c["Section"],
                       "Bars": numbers(c["Longitudinal_Bars"]), "Steel (%)": 100 * numbers(c["Reinforcement_Ratio"]),
                       "Ties": c["Transverse_Provision_Summary"].astype(str), "P-M D/C": numbers(c["Flexure_Utilization"]),
@@ -367,6 +384,22 @@ def joints(design) -> pd.DataFrame:
                                       "Required", "Status", "Passes"])
 
 
+def steel(design) -> pd.DataFrame:
+    """One row per steel member with its largest ratios."""
+    s = getattr(design, "steel", None)
+    if s is None:
+        return pd.DataFrame()
+    out = []
+    for row in s.table.to_dict("records"):
+        c = s.checks[row["UniqueName"]]
+        why = [f"{p.split(':')[0].capitalize()} (NSCP {p.split('(NSCP ')[-1]}" for p in c.problems]
+        out.append([row["UniqueName"], row["Kind"].capitalize(), row["Story"], row["Shape"], row["Steel"], row["Length (mm)"] / 1e3,
+                    row["KLy (mm)"] / 1e3, row["Pu (kN)"], row["Mu3 (kN-m)"], row["Mu2 (kN-m)"], row["Strength ratio"], row["Shear ratio"],
+                    row["Deflection ratio"], row["Governed by"], row["Combination"], SPLIT.join(why) or "OK", c.passed])
+    return pd.DataFrame(out, columns=["Member", "Kind", "Story", "Shape", "Steel", "Length (m)", "KLy (m)", "Pu (kN)", "Mu3 (kN-m)", "Mu2 (kN-m)",
+                                      "Strength D/C", "Shear D/C", "Deflection ratio", "Governed by", "Combination", "Status", "Passes"])
+
+
 def walls(design) -> pd.DataFrame:
     """The stories of every wall as designed, one row per leg."""
     w = getattr(design, "wall_design", None)
@@ -402,7 +435,7 @@ def attention(beam_table, column_table, joint_table, irregularity=None, drift_re
     out = []
     has_joints = joint_table is not None and len(joint_table)
     for kind, table, names in (("Beams", beam_table, "Beam"), ("Columns", column_table, "Column"),
-                               ("Joints", joint_table, "Place")):
+                               ("Joints", joint_table, "Place"), ("Steel members", steel(design), "Member")):
         if table is None or not len(table):
             continue
         by_reason = defaultdict(list)
@@ -413,6 +446,7 @@ def attention(beam_table, column_table, joint_table, irregularity=None, drift_re
         for reason, rows in by_reason.items():
             low = reason.lower()
             ratio = ("Joint shear D/C" if kind == "Joints" else "Shear D/C" if "shear" in low else
+                     "Strength D/C" if kind == "Steel members" and "deflection" not in low else
                      {"Beams": "Flexure D/C", "Columns": "P-M D/C"}.get(kind) if "flex" in low or "p-m" in low else None)
             worst = max((r[ratio] for r in rows if r.get(ratio) == r.get(ratio)), default=None) if ratio else None
             out.append(Attention("FAIL", f"{kind} ({len(rows)})", ", ".join(str(r[names]) for r in rows), reason,

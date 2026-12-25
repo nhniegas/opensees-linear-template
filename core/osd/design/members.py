@@ -13,6 +13,7 @@ from osd import paths  # noqa: F401 - puts the sdt copy on the path
 from osd.design.curved import TABLE as CURVED
 from osd.design.curved import curved_table, finish_beams, joint_tables, plain_names
 from osd.results.connector import ModelTables
+from osd.steel.members import SteelOptions, design_steel, without_steel
 
 
 @dataclass
@@ -42,11 +43,13 @@ class DesignOptions:
     girder_continuity: bool = False          # support bars matched with the next girder in line
     deflection_flanges: bool = False         # deflection of T- and L-beams, with the slab
     deflection_stages: dict | None = None    # {months_before_partitions: 3, dead_share_before: 0.8}
+    steel: dict | None = None                # the fields of osd.steel.members.SteelOptions
 
     def __post_init__(self):
         if self.check_top_level not in (True, False, "joints"):
             raise ValueError(f"check_top_level is true, false or joints, not {self.check_top_level!r}")
         self.stages()
+        SteelOptions.read(self.steel)
 
     def stages(self):
         """When the partitions are built, as sdt takes it."""
@@ -90,6 +93,7 @@ class MemberDesign:
     columns: pd.DataFrame | None = None
     column_groups: list = field(default_factory=list)
     joints: pd.DataFrame | None = None
+    steel: object = None                               # osd.steel.members.SteelDesign, when there are steel members
     options: DesignOptions | None = None
     slabs: object = None                               # osd.design.panels: SlabDesign and WallDesign
     wall_design: object = None
@@ -141,15 +145,41 @@ def extract(connector: ModelTables, options: DesignOptions) -> tuple[dict[str, p
 
     tables, notes = sdt_extract(connector, strength_combinations(connector.combinations, options.seismic),
                                 ForceOptions(reduce_live=options.reduce_live, pattern_factor=options.pattern_factor))
+    return finish_tables(connector, tables), notes
+
+
+def finish_tables(connector: ModelTables, tables: dict) -> dict:
+    """The tables of sdt with the curved beams added and the steel members taken out."""
+    tables = without_steel(tables, connector.b)
     curved = curved_table(connector)
     if curved is not None:
         tables[CURVED] = curved
-    return tables, notes
+    return tables
+
+
+def steel_design(connector: ModelTables, options: DesignOptions, tables: dict):
+    """The steel members of the model to NSCP chapter 5, or None."""
+    less = tables.get("LIVE LOAD REDUCTION") if options.reduce_live else None
+    factors = {} if less is None or not len(less) else dict(zip(
+        less["UniqueName"].astype(str), pd.to_numeric(less["Factor on reducible live"], errors="coerce").fillna(1.0)))
+    return design_steel(connector.a, connector, strength_combinations(connector.combinations, options.seismic),
+                        SteelOptions.read(options.steel), options.pattern_factor, factors)
+
+
+def _kind(tables: dict, kind: str) -> int:
+    """Concrete members of a kind: sdt stops on a building that has none, one of steel beams on concrete columns too."""
+    return int(tables["FRAME DATA"]["DesignType"].astype(str).str.casefold().eq(kind).sum())
+
+
+NO_BEAMS = ["UniqueName", "Story", "SectProp", "Face", "Design_Status", "SupportStatus"]
+NO_COLUMNS = ["UniqueName", "Story", "Section", "Column_Design_Status", "Design_Status_Reason"]
 
 
 def design_beams(tables: dict, options: DesignOptions, progress=None, load_path=None) -> pd.DataFrame:
     from design.concrete.beams.design import design_beams as sdt_beams
 
+    if not _kind(tables, "beam"):
+        return pd.DataFrame(columns=NO_BEAMS)
     unknown = set(options.earth_cover_stories) - set(tables["FRAME DATA"]["Story"].astype(str))
     if unknown:
         raise ValueError(f"earth_cover_stories: no members at {', '.join(sorted(unknown))}")
@@ -172,6 +202,11 @@ def design_beams(tables: dict, options: DesignOptions, progress=None, load_path=
 def design_columns(tables: dict, beams: pd.DataFrame, options: DesignOptions, progress=None):
     from design.concrete.columns.design import design_columns as sdt_columns
 
+    if not _kind(tables, "column"):
+        return pd.DataFrame(columns=NO_COLUMNS), pd.DataFrame(), pd.DataFrame()
+    if not len(beams):                      # sdt asks for a beam table: one of a member that is nowhere in the model
+        beams = pd.DataFrame([{"UniqueName": "(no concrete beam)", "Face": "TOP", "Design_Status": "OK", "Width": 300.0,
+                               "Depth": 500.0, "dm": 20.0, "f'c": 28.0, "fy": 414.0}])
     given, beams_there = joint_tables(tables, beams)
     out = sdt_columns(given, beams_there, options.smrf, **options.column_bars, progress=progress,
                       continuous_vertical_bars=options.continuous_bars, bottom_story_cover=options.bottom_cover,
@@ -182,8 +217,10 @@ def design_columns(tables: dict, beams: pd.DataFrame, options: DesignOptions, pr
 
 
 def design_members(analysis, options: DesignOptions, progress=None) -> MemberDesign:
-    tables, notes = extract(connect(analysis, options), options)
+    connector = connect(analysis, options)
+    tables, notes = extract(connector, options)
     out = MemberDesign(tables, notes, options=options)
     out.beams = design_beams(tables, options, progress)
     out.columns, out.column_groups, out.joints = design_columns(tables, out.beams, options, progress)
+    out.steel = steel_design(connector, options, tables)
     return out

@@ -126,7 +126,7 @@ class _Content:
         self.joints = facts.joints(d) if d is not None and has(d.joints) else pd.DataFrame()
         self.todo = facts.attention(self.beams, self.columns, self.joints, irregularity, drift,
                                     self.project.get("holds") or (), d)
-        self.walls, self.slabs = facts.walls(d), facts.slabs(d)
+        self.walls, self.slabs, self.steel = facts.walls(d), facts.slabs(d), facts.steel(d)
         self.title = str(self.project.get("title") or self.building.title or "Structure")
         self.number = str(self.project.get("document_no") or self.project.get("job_number") or "")
         self.revision = str(self.project.get("revision") or "R0")
@@ -220,7 +220,7 @@ def _summary(r: Report, c: _Content) -> None:
         lev = facts.drift_levels(c.drift).sort_values("DM/h", ascending=False).iloc[0]
         lines.append(f"Largest story drift: {_n(lev['DM/h'], 4)} h at {lev['Story']} against {_n(lev['Limit'], 3)} h (NSCP 208.6.5.1).")
     for name, t, ratios in (("Beams", c.beams, ("Flexure D/C", "Shear D/C")), ("Columns", c.columns, ("P-M D/C", "Shear D/C")),
-                            ("Joints", c.joints, ("Joint shear D/C",))):
+                            ("Joints", c.joints, ("Joint shear D/C",)), ("Steel members", c.steel, ("Strength D/C", "Shear D/C"))):
         if len(t):
             ok = t["Own checks pass"] if "Own checks pass" in t else t["Passes"]
             lines.append(f"{name}: {int(ok.sum())} of {len(t)} pass; largest "
@@ -285,7 +285,12 @@ def _basis(r: Report, c: _Content, views) -> None:
             used[x.material].add("slabs")
     r.table(["Material", "f'c (MPa)", "Ec (MPa)", "Unit weight (kN/m3)", "Used in"],
             [[m, _n(b.materials[m].fc, 2), _n(b.materials[m].E, 0), _n(b.materials[m].weight * 1e6, 2), ", ".join(sorted(v))]
-             for m, v in sorted(used.items())], [16, 14, 16, 22, 32], "Concrete", right=(1, 2, 3))
+             for m, v in sorted(used.items()) if not getattr(b.materials[m], "steel", False)], [16, 14, 16, 22, 32], "Concrete", right=(1, 2, 3))
+    steels = {m: v for m, v in used.items() if getattr(b.materials[m], "steel", False)}
+    if steels:
+        r.table(["Material", "Fy (MPa)", "Fu (MPa)", "E (MPa)", "Used in"],
+                [[m, _n(b.materials[m].fy, 0), _n(b.materials[m].fu, 0), _n(b.materials[m].E, 0), ", ".join(sorted(v))]
+                 for m, v in sorted(steels.items())], [16, 14, 16, 22, 32], "Structural steel", right=(1, 2, 3))
     bars = c.options.beam_bars, c.options.column_bars
     fy = sorted({_n(v, 0) for t in (_raw(c, "beams"), _raw(c, "columns")) for k in ("fy", "fy_MPa") if k in t
                  for v in facts.numbers(t[k]).dropna().unique()})
@@ -525,7 +530,7 @@ def _members(r: Report, c: _Content) -> None:
            + "D/C is demand over design strength.")
     status = []
     for name, t, ratios in (("Beams", c.beams, ("Flexure D/C", "Shear D/C")), ("Columns", c.columns, ("P-M D/C", "Shear D/C")),
-                            ("Joints", c.joints, ("Joint shear D/C",)), ("Walls, by leg", c.walls, ("P-M ratio",)),
+                            ("Joints", c.joints, ("Joint shear D/C",)), ("Steel members", c.steel, ("Strength D/C", "Shear D/C")), ("Walls, by leg", c.walls, ("P-M ratio",)),
                             ("Slab panels", c.slabs, ())):
         if len(t):
             ok = t["Own checks pass"] if "Own checks pass" in t else t["Passes"] if "Passes" in t else t["Result"] == "PASS"
@@ -579,10 +584,35 @@ def _members(r: Report, c: _Content) -> None:
             columns={"_": "Panels"})
         r.table(list(t.columns), _cells(t, {"h (mm)": 0, "h min (mm)": 0, "Panels": 0}), [8, 9, 16, 9, 14, 9, 11, 12, 12],
                 "Slab panels by mark", right=(3, 4, 5, 6, 7), note="The workbook gives every panel, with its moments and bars.")
+    if len(c.steel):
+        _steel(r, c)
     if c.loop is not None:
         _loop(r, c.loop)
     if c.calc_files:
         r.text("The full calculations of the governing members are in the companion files: " + ", ".join(p.name for p in c.calc_files) + ".")
+
+
+def _steel(r: Report, c: _Content) -> None:
+    from osd.steel.sheet import member_tables
+
+    o = c.design.steel.options
+    r.heading(2, "D6  Steel members")
+    r.text("NSCP Chapter 5 (AISC 360-10), LRFD, with the forces of each combination taken together. "
+           + ("The slab is taken to hold the top flange of the beams under it. " if o.slab_braces_beams else
+              "The slab is not counted as a brace: a beam is held where other members meet it. ")
+           + f"Deflection limits L/{o.live_limit:g} under live load and L/{o.total_limit:g} in total: NSCP 512.3 leaves them to the engineer. "
+           "Connections are not designed: the workbook gives the forces at both ends of every member. Seismic detailing of steel frames "
+           "(NSCP Chapter 5, Part 2A; AISC 341) and the notional loads of NSCP 503 are not covered.")
+    r.text("Governing member of each shape.", after=3, keep=True)
+    t = _worst(c.steel, ["Kind", "Shape", "Steel"], ["Strength D/C", "Shear D/C", "Deflection ratio"])
+    t = t[["Member", "Kind", "Story", "Shape", "Steel", "Pu (kN)", "Mu3 (kN-m)", "Mu2 (kN-m)", "Strength D/C", "Shear D/C",
+           "Deflection ratio", "Passes"]].rename(columns={"Deflection ratio": "Defl.", "Passes": "Result"})
+    r.table(list(t.columns), _cells(t), [11, 8, 7, 14, 8, 8, 9, 9, 8, 7, 7, 7], "Governing steel members", right=(5, 6, 7, 8, 9, 10))
+    top = c.steel.sort_values("Strength D/C", ascending=False).iloc[0]["Member"]
+    r.text(f"Calculation of {top}, the most stressed one.", after=3, keep=True)
+    for table in member_tables(c.design.steel, top, c.building):
+        wide = [100] if len(table.header) == 1 else [38, 62] if len(table.header) == 2 else [34, *[66 / (len(table.header) - 1)] * (len(table.header) - 1)]
+        r.table(table.header, [[str(v) for v in row] for row in table.rows], wide, f"{top}: {table.title}", note=table.note)
 
 
 def _worst(t: pd.DataFrame, by: list[str], ratios: list[str]) -> pd.DataFrame:
@@ -721,8 +751,13 @@ def _foundations(r: Report, c: _Content) -> None:
 def _quantities(r: Report, c: _Content) -> None:
     r.heading(1, PART["F"])
     t = facts.sizes(c.building)
-    r.table(list(t.columns), _cells(t, {"f'c (MPa)": 1, "Concrete (m3)": 1}), [12, 28, 18, 14, 12, 16], "Sections in use and concrete", right=(3, 4, 5),
-            note=f"Total {t['Concrete (m3)'].sum():,.1f} m3. Gross volumes, joint to joint: beams and slabs overlap, so this is not a bill of quantities.")
+    if len(t):
+        r.table(list(t.columns), _cells(t, {"f'c (MPa)": 1, "Concrete (m3)": 1}), [12, 28, 18, 14, 12, 16], "Sections in use and concrete",
+                right=(3, 4, 5), note=f"Total {t['Concrete (m3)'].sum():,.1f} m3. Gross volumes, joint to joint: beams and slabs overlap, so this is not a bill of quantities.")
+    t = facts.steel_sizes(c.building)
+    if len(t):
+        r.table(list(t.columns), _cells(t, {"kg/m": 1, "Length (m)": 1, "Weight (t)": 2}), [12, 22, 14, 12, 12, 14, 14], "Steel sections in use",
+                right=(3, 4, 5, 6), note=f"Total {t['Weight (t)'].sum():,.2f} t, joint to joint, without connections.")
 
 
 def _open_items(r: Report, c: _Content) -> None:

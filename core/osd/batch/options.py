@@ -93,6 +93,8 @@ def _with(target, changes: dict, what: str):
 
 def _sized(section, size, name: str):
     """A section of another size: [width, depth], or one number for a diameter."""
+    if section.steel:
+        raise OptionError(f"{section.name} is steel: give the name of another shape, e.g. W14X90_{section.material}")
     if section.circular:
         if isinstance(size, (list, tuple)):
             raise OptionError(f"{section.name} is round: give its diameter")
@@ -110,7 +112,8 @@ def apply(building, settings, changes: dict):
     for member, size in (changes.get("sizes") or {}).items():
         frame = _need(b.frames, member, "member")
         if isinstance(size, str):
-            _need(b.sections, size, "section")
+            if not b.is_steel(size):
+                _need(b.sections, size, "section")
         else:
             old = b.sections[frame.section]
             text = f"{size:g}" if old.circular and not isinstance(size, (list, tuple)) else "X".join(f"{x:g}" for x in size)
@@ -120,6 +123,8 @@ def apply(building, settings, changes: dict):
         frame.section = size
     for name, fc in (changes.get("materials") or {}).items():
         old = _need(b.materials, name, "material")
+        if getattr(old, "steel", False):
+            raise OptionError(f"{name} is steel: only f'c can be changed here")
         b.concrete(name, float(fc), nu=old.nu, weight=old.weight)
     for pattern, factor in (changes.get("loads") or {}).items():
         _need(b.patterns, pattern, "load pattern")
@@ -137,7 +142,8 @@ def apply(building, settings, changes: dict):
             raise OptionError(f"modifiers: {kind!r} is not beam, column or wall")
         members = b.walls.values() if kind == "wall" else [f for f in b.frames.values() if f.kind == kind]
         for m in members:
-            m.mods = {**m.mods, **mods}
+            if kind == "wall" or not b.sections[m.section].steel:             # steel has no cracked stiffness
+                m.mods = {**m.mods, **mods}
     if changes.get("seismic"):
         settings = replace(settings, seismic=_with(settings.seismic, changes["seismic"], "seismic"))
     if changes.get("wind"):
