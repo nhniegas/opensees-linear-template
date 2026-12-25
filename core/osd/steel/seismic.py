@@ -1,7 +1,7 @@
 """The seismic rules for steel of NSCP 2015 chapter 5, Part 2A (AISC 341-05): sections, members and connections. N, mm, MPa.
 
 ``osd.steel.frames`` reads from the model which member has which part in a frame and gathers its forces; here are the rules
-themselves. Where the printed NSCP has a misprint the AISC 341-05 form is used, and said so at the place.
+themselves. Where the printed NSCP has a misprint, the reading used here is said at the place.
 """
 from __future__ import annotations
 
@@ -23,9 +23,9 @@ NAMES = {"SMRF": "special moment frame", "OMRF": "ordinary moment frame", "SCBF"
 SYSTEMS = {"SC1": ("SMRF", ""), "SC3": ("OMRF", ""), "SB3": ("", "SCBF"), "SB4": ("", "OCBF"), "SD2": ("SMRF", "SCBF"),
            "SD11": ("SMRF", "SCBF"), "SD12": ("OMRF", "SCBF")}
 MOST_FY = {"SMRF": 345.0, "SCBF": 345.0, "OMRF": 380.0, "OCBF": 380.0}          # 519.1
-SMRF_LB = 0.06                  # 522.8 as NSCP prints it; AISC 341-05 9.8 has 0.086, NSCP is stricter and governs
+SMRF_LB = 0.06                  # 522.8 as NSCP prints it; AISC 341-16 D1.2b gives 0.086 for Ry = 1.1. The stricter NSCP value is used
 BUCKLED = 0.3                   # 526.4.1, 527.3: a brace after buckling, of Pn
-WEB_COMPRESSION = 1.12          # Table 521-1: NSCP prints 1.14 (E/Fy)^0.5 (2.33 Ca), and 3.76 in its note j; AISC 341-05 1.12 (2.33 - Ca)
+WEB_COMPRESSION = 1.12          # Table 521-1: NSCP prints 1.14 (E/Fy)^0.5 (2.33 Ca), and 3.76 in its note j: read as 1.12 (2.33 - Ca)
 
 
 def systems(system: str, moment: str = "auto", braced: str = "auto") -> tuple[str, str]:
@@ -70,7 +70,7 @@ def seismic_limits(s: Shape, Fy: float, use: str, Ca: float = 0.0, relaxed: bool
     all have a column-beam ratio over 2.0, which keeps the limits of Table 502.4.1."""
     r = math.sqrt(E / Fy)
     if s.kind == "round":
-        return [("wall", s.d / s.tw, 0.044 * E / Fy)]          # NSCP prints 0.044 (E/Fy)^0.5; AISC 341-05 has 0.044 E/Fy
+        return [("wall", s.d / s.tw, 0.044 * E / Fy)]          # NSCP prints 0.044 (E/Fy)^0.5, which no pipe meets: read as 0.044 E/Fy
     if s.kind == "box":
         return [("flange", s.b / s.tf, 0.64 * r), ("web", s.h / s.tw, 0.64 * r)]
     flange = ("flange", s.bf / (2 * s.tf), (0.38 if relaxed else 0.30) * r)

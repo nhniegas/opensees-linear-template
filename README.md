@@ -152,14 +152,14 @@ follow, by its row in NSCP Table 208-11B; `moment_frames` and `braced_frames` in
 | SMRF | `SC1` | no height limit | steel grade, width-thickness, strong column and weak beam, beam bracing, shear with hinges, panel zone |
 | OMRF | `SC3` | **not permitted** | steel grade, connection forces |
 | SCBF | `SB3` | 30 m | steel grade, width-thickness, brace slenderness, share of the braces in tension, beams at V and inverted V braces |
-| OCBF | `SB4` | **not permitted** | steel grade, slenderness of V braces, beams at V and inverted V braces |
+| OCBF | `SB4` | **not permitted** | steel grade, width-thickness and slenderness of the braces, beams at V and inverted V braces |
 
 - Columns with more than 0.4 of their strength used take the overstrength forces alone (NSCP 521.3).
 - **Connection forces**: `steel_connections.csv` and a schedule sheet give what NSCP Part 2A asks of beam ends, braces and column
   bases. Doubler and continuity plates are in `steel_joints.csv`. The connections themselves are the engineer's.
 - `drawings` adds the elevations of these frames, with their moment connections.
-- NSCP 522.8 prints 0.06 r E/Fy for the bracing of beams in a SMRF, AISC 341 has 0.086: the NSCP value is used. Where NSCP
-  Table 521-1 has a misprint, the AISC 341-05 form is used, and said so in `core/osd/steel/seismic.py`.
+- NSCP 522.8 prints 0.06 r E/Fy for the bracing of beams in a SMRF, AISC 341-16 comes to 0.086 for A992: the NSCP value is used.
+  NSCP Table 521-1 has three misprints; how they are read is said in `core/osd/steel/seismic.py`.
 - Not covered: collectors, column splices, gussets, intermediate moment frames, eccentric and buckling-restrained braces. One
   overstrength factor serves both directions. The weak story check counts concrete columns only.
 
