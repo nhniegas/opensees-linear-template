@@ -114,7 +114,7 @@ class PatternLoads:
 
     def _lump(self, pattern: str) -> None:
         """ETABS lumps the load a member carries by statics on each element, and the member's own
-        weight half to each end of the whole member (wherever other beams cut it)."""
+        weight half to each end of the whole member (wherever other beams cut it): see ``_self_weight``."""
         out = np.zeros(len(self.mesh.xyz))
         down = {k: list(lines) for k, lines in self.global_z.get(pattern, {}).items()}
         for k, lines in self.sideways.get(pattern, {}).items():       # a local load can have a vertical part
@@ -177,11 +177,14 @@ class PatternLoads:
             # beams weigh between the column faces, columns over their full height (as ETABS)
             i, j = self.mesh.offsets[f.name] if f.kind == "beam" else (0.0, 0.0)
             self._own.append((pattern, f.name, i, f.length - j, w))
-            half = w * (f.length - i - j) / 2
-            ks = self.mesh.pieces[f.name]
+            own = [self.mesh.elements[k] for k in self.mesh.pieces[f.name]]
             weights = self.weights.setdefault(pattern, np.zeros(len(self.mesh.xyz)))
-            weights[self.mesh.elements[ks[0]].ni] += half
-            weights[self.mesh.elements[ks[-1]].nj] += half
+            # half to each end; a curved member piece by piece, as its weight is not on the line between its ends
+            for part in [[e] for e in own] if f.path else [own]:
+                lo, hi = max(part[0].start, i), min(part[-1].start + part[-1].L, f.length - j)
+                half = w * max(hi - lo, 0.0) / 2
+                weights[part[0].ni] += half
+                weights[part[-1].nj] += half
         for k, shell in enumerate(self.mesh.shells):
             wall = b.walls[shell.wall]
             p = np.array([self.mesh.xyz[n] for n in shell.nodes])

@@ -142,6 +142,19 @@ def test_loads_of_the_building(run):
     assert live.R[:, 2].sum() == pytest.approx(2.4e-3 * sum(areas.values()), rel=1e-3)
 
 
+def test_mass_lies_on_the_curve():
+    """Own weight and load of a quarter circle: the mass is centred on the arc, not between its ends."""
+    b, f = one((R, 0), (0, R), through=(R * HALF, R * HALF))
+    b.patterns["D"].self_weight = 1.0
+    b.mass_source = {"D": 1.0}
+    b.line_load("CB", "D", 3.0)
+    b.support((R, 0.0), 5000.0, ALL)
+    a, _ = solved(b)
+    m, xyz = a.loads.mass(b.mass_source), np.array(a.mesh.xyz)
+    assert m.sum() * 9806.65 == pytest.approx((3.0 + 300 * 500 * b.materials["C"].weight) * f.length, rel=2e-3)
+    assert (m @ xyz[:, 0]) / m.sum() == pytest.approx(2 * R / math.pi, rel=0.003)
+
+
 def test_design_of_curved_beams(run):
     a, options, design = run
     girder, cantilever, arch = (_row(design, n) for n in ("2FGX-3", "2FBX-9", "RDBX-9"))

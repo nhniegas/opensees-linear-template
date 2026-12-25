@@ -125,7 +125,7 @@ each measured against the largest force of that member and case.
 |---|---|---|
 | `t34`: 4 levels, frame, 149 members | 0.1 % | 99.97 % |
 | `wall1`: 4 levels, frame and shear walls, 84 members | 1.4 % | 74 % |
-| `curve1`: 2 levels, curved girder, curved cantilever and arch, 30 members | 0.4 % | see below |
+| `curve1`: 2 levels, curved girder, curved cantilever and arch, 30 members | 0.3 % without wind (wind 3.3 %) | 77 % (91 % without wind) |
 | a full-size frame of 2,602 members (not in this repository) | 0.7 % | 92 % (95 % of the forces over a quarter of the largest, away from its basement wall) |
 | a full-size frame of 2,728 members (not in this repository) | 0.2 % | 91 % (97 %) |
 | a full-size frame of 2,521 members (not in this repository) | 0.1 % | 92 % without wind (earthquake 98 %, gravity 83 %) |
@@ -147,8 +147,9 @@ What differs, and why:
 - **Slabs over each other.** ETABS keeps one and drops the weight and the loads of the other; here both act, and `osd check` warns.
 - **Curved beams** go to ETABS as straight pieces (`name-1`, `name-2`, ...). On `curve1` the gravity forces of the three curved
   beams agree within 2 %, except where a slab follows the curve: ETABS shares a slab with a many-sided edge in another way
-  (12 % in the shear of the curved girder under live load, 53 % at the end of the small beam that lands on it). The wind there
-  is 2.6 % apart for the reason below. A curved beam drawn as one in ETABS joins other beams at its two ends only.
+  (12 % in the shear of the curved girder under live load, 11 % in the girder behind it, 53 % at the end of the small beam that
+  lands on it). The wind there is 2.6 to 3.3 % apart for the reason below. The torsion of the floors under earthquake along X,
+  which is small there, is up to 5 % apart in the spectrum case. A curved beam drawn as one in ETABS joins other beams at its two ends only.
 - **Round columns.** ETABS's torsion constant is 2.6 % low.
 - **Period cap.** ETABS with typed Ca and Cv caps T at 1.4 TA in some models and 1.3 TA in others. Here NSCP 208.5.2.2
   applies: 1.3 TA in Zone 4.
