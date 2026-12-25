@@ -115,6 +115,7 @@ def write_plan(b, floor, grids, box, path: Path, scale: float, dimensions: bool 
     msp = doc.modelspace()
     _slab_lines(doc, msp, b, floor, scale)
     _steel(doc, msp, b, floor)
+    _braces(doc, msp, b, floor, scale)
     _curves(msp, b, floor)
     _plain_lines(msp)
     openings = [s.outline for s in b.slabs.values() if s.story == floor.story and s.opening]
@@ -229,6 +230,50 @@ def _steel(doc, msp, b, floor) -> None:
                 points = [p[:2] for p in getattr(path, "vertices", ())]
                 if len(points) == 4 and math.dist([sum(v) / 4 for v in zip(*points)], (c.x, c.y)) < 1.0:
                     path.set_vertices([(x, y, 0.0) for x, y in ring], is_closed=True)
+
+
+def _braces(doc, msp, b, floor, scale: float) -> None:
+    """The braces below the floor: a hidden line beside the beam over them, on the side away from the mark of the beam.
+    Braces that lie over each other in plan share one line and one mark."""
+    from ezdxf.enums import TextEntityAlignment
+    from utilities import ecc_drafting as ecc
+
+    bays: dict[tuple, list[str]] = {}
+    for f in b.frames.values():
+        if f.kind == "brace" and f.story == floor.story:
+            bays.setdefault(tuple(sorted((tuple(round(v) for v in f.i[:2]), tuple(round(v) for v in f.j[:2])))), []).append(f.name)
+    if bays and STEEL not in doc.layers:
+        doc.layers.add(STEEL, color=2, linetype="HIDDEN" if "HIDDEN" in doc.linetypes else "Continuous")
+    for (p, q), names in bays.items():
+        long = math.dist(p, q)
+        if long < 1.0:
+            continue
+        ux, uy = (q[0] - p[0]) / long, (q[1] - p[1]) / long
+        nx, ny = (uy, -ux) if ux > 1e-6 or uy > 0 else (-uy, ux)                    # below the line, or to its right
+        beside = max((g.width / 2 for g in floor.beams if max(_off(z, (g.x1, g.y1), (g.x2, g.y2)) for z in (p, q)) < 50.0), default=0.0)
+        away, trim, height = beside + 2.0 * scale, min(0.08 * long, 6.0 * scale), 2.5 * scale
+        msp.add_line((p[0] + nx * away + ux * trim, p[1] + ny * away + uy * trim), (q[0] + nx * away - ux * trim, q[1] + ny * away - uy * trim),
+                     dxfattribs={"layer": STEEL})
+        out, mark, turn = away + 2.4 * scale, ", ".join(sorted(names)), math.degrees(math.atan2(uy, ux))
+        # clear of the beams that frame into the middle of the bay
+        at = 0.5 if len(names) == 1 and long < 0.6 * _bay(floor, p, q) else 0.3
+        msp.add_text(mark, height=height, dxfattribs={"layer": ecc.layer("text"), "style": ecc.TEXT_STYLE,
+                                                      "rotation": turn + 180.0 if turn <= -90.0 + 1e-6 else turn,
+                                                      "width": 0.85 * min(1.0, 0.55 * long / (0.95 * 0.85 * height * len(mark)))}
+                     ).set_placement((p[0] + at * (q[0] - p[0]) + nx * out, p[1] + at * (q[1] - p[1]) + ny * out),
+                                     align=TextEntityAlignment.MIDDLE_CENTER)
+
+
+def _bay(floor, p, q) -> float:
+    """Length of the beam over a brace."""
+    return max((math.dist((g.x1, g.y1), (g.x2, g.y2)) for g in floor.beams
+                if max(_off(z, (g.x1, g.y1), (g.x2, g.y2)) for z in (p, q)) < 50.0), default=math.dist(p, q))
+
+
+def _off(z, a, b) -> float:
+    """How far a plan point is from the line through two others."""
+    long = max(math.dist(a, b), 1e-9)
+    return abs((z[0] - a[0]) * (b[1] - a[1]) - (z[1] - a[1]) * (b[0] - a[0])) / long
 
 
 def _curves(msp, b, floor) -> None:

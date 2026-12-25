@@ -44,6 +44,7 @@ class DesignOptions:
     deflection_flanges: bool = False         # deflection of T- and L-beams, with the slab
     deflection_stages: dict | None = None    # {months_before_partitions: 3, dead_share_before: 0.8}
     steel: dict | None = None                # the fields of osd.steel.members.SteelOptions
+    system: str = ""                         # row of NSCP Table 208-11; a job takes it from criteria.yaml
 
     def __post_init__(self):
         if self.check_top_level not in (True, False, "joints"):
@@ -163,7 +164,7 @@ def steel_design(connector: ModelTables, options: DesignOptions, tables: dict):
     factors = {} if less is None or not len(less) else dict(zip(
         less["UniqueName"].astype(str), pd.to_numeric(less["Factor on reducible live"], errors="coerce").fillna(1.0)))
     return design_steel(connector.a, connector, strength_combinations(connector.combinations, options.seismic),
-                        SteelOptions.read(options.steel), options.pattern_factor, factors)
+                        SteelOptions.read(options.steel), options.pattern_factor, factors, options.system, options.rho)
 
 
 def _kind(tables: dict, kind: str) -> int:

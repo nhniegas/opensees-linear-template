@@ -64,17 +64,22 @@ def test_simple_beam_moment_deflection_and_ratio():
     a = analyze(simple(), Settings())
     d = design_members(a, DesignOptions()).steel
     c, s = d.checks["SB"], shape("W18X50")
-    wu, L = 1.2 * 10 + 1.6 * 10, 6000.0
+    wu, L = 1.2 * 10 + 1.6 * 10, 5400.0                   # the pins are at the faces of the 600 mm columns, as in ETABS
     Mu = wu * L**2 / 8
-    P, M3 = abs(d.demands["SB"].forces[..., 5]).max(), nscp.flexure(s, 345.0, L, 1.136).value
-    x = d.demands["SB"].x                                 # every 0.5 m or less, as ETABS: the middle can lie between two
+    Cb = 12.5 / (2.5 + 6 * (4 * 1200 * 4200 / L**2) + 4)  # braced at 0 and 6000: its quarter points are 1200 mm from the pins
+    P, M3 = abs(d.demands["SB"].forces[..., 5]).max(), nscp.flexure(s, 345.0, 6000.0, Cb).value
+    x = d.demands["SB"].x - 300                           # every 0.5 m or less, as ETABS: the middle can lie between two
     assert P == pytest.approx(max(wu * s * (L - s) / 2 for s in x), rel=1e-3) and P > 0.99 * Mu
-    assert c.ratios["Axial and bending"][0] == pytest.approx(P / M3, rel=0.01)
+    # its end shear, 300 mm off the columns, bends them: held by the beam at the top, H = 1.5 V e / h
+    H = 1.5 * (wu * L / 2) * 300 / 3000
+    axial = H / 2 / nscp.compression(s, 345.0, 6000.0, 6000.0).value
+    assert abs(d.demands["SB"].forces[..., 0]).max() == pytest.approx(H, rel=0.06)
+    assert c.ratios["Axial and bending"][0] == pytest.approx(axial + P / M3, rel=0.01)
     exact = 5 * 10 * L**4 / (384 * 200000 * s.Ix)
     row = d.table.iloc[0]
-    assert row["Live deflection (mm)"] == pytest.approx(exact, abs=0.06)
+    assert d.demands["SB"].deflection["live"] == pytest.approx(exact, rel=0.02) and row["Live deflection (mm)"] in (1.6, 1.7)
     ends = d.end_forces
-    assert len(ends) and c.ratios["Shear"][0] == pytest.approx(wu * (L / 2 - 300) / nscp.shear(s, 345.0).value, rel=0.01)
+    assert len(ends) and c.ratios["Shear"][0] == pytest.approx(wu * L / 2 / nscp.shear(s, 345.0).value, rel=0.01)
 
 
 def test_options_change_the_unbraced_length():

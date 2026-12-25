@@ -16,7 +16,7 @@ from osd.model.member import Element, axes
 TOL = 1.0            # mm: joints closer than this are one
 LINE_TOL = 3.0       # mm: a joint this close to the line of a beam is on it (ETABS: 2.9 joined, 6.0 not)
 STATION = 500.0      # largest distance between output stations of a beam
-COLUMN_STATIONS = 3
+COLUMN_STATIONS = 3  # of a brace too
 
 
 @dataclass
@@ -72,7 +72,7 @@ def _end_offsets(b: Building, mesh: Mesh, at_node: dict) -> None:
                 for g in here:
                     if g.kind == "column" and math.dist(g.j, end) <= TOL:   # none for a column planted on it (ETABS)
                         offset = max(offset, _column_reach(b.sections[g.section], g.angle, d))
-            elif end is f.j:
+            elif f.kind == "column" and end is f.j:
                 for g in here:
                     if g.kind == "beam":                 # a beam askew to the column counts less (ETABS)
                         p, q = (g.i, g.points[1]) if math.dist(g.i, end) <= TOL else (g.points[-2], g.j)
@@ -177,6 +177,14 @@ def build_mesh(b: Building) -> Mesh:
                 n = mesh.node(p)
                 if n not in cuts:
                     cuts[n] = _place(mesh.xyz[n], f)
+        elif f.kind == "brace":
+            for n, p in enumerate([*mesh.xyz]):
+                t = _on_segment(p, f.i, f.j)
+                if t is not None:
+                    cuts[n] = t
+            for p in crossings.get(f.name, ()):
+                n = mesh.node(p)
+                cuts.setdefault(n, _place(mesh.xyz[n], f))
         elif abs(f.i[0] - f.j[0]) < TOL and abs(f.i[1] - f.j[1]) < TOL:
             for n in by_plan[round(f.i[0] / 10), round(f.i[1] / 10)]:
                 t = _on_segment(mesh.xyz[n], f.i, f.j)
@@ -251,13 +259,41 @@ def _crossings(b: Building) -> dict[str, list]:
                     continue
                 p = P[m] + t[n] * D[m]
                 out[beams[m][0].name].append((float(p[0]), float(p[1]), beams[m][1][2]))
+    for f in b.frames.values():
+        if f.kind == "brace" and f.joined:
+            for g in b.frames.values():
+                if g.name != f.name and g.joined and not g.path and g.kind in ("beam", "brace"):
+                    p = _meet(f, g)
+                    if p is not None:
+                        out[f.name].append(p)
+                        if g.kind == "beam":
+                            out[g.name].append(p)
     return out
+
+
+def _meet(f: Frame, g: Frame) -> tuple | None:
+    """The point inside both members where a brace crosses another, or None."""
+    p, q = np.array(f.i, float), np.array(g.i, float)
+    d, e = np.subtract(f.j, p), np.subtract(g.j, q)
+    n = np.cross(d, e)
+    size = float(n @ n)
+    if size < 1e-12 * float(d @ d) * float(e @ e):
+        return None
+    t, u = float(np.cross(q - p, e) @ n) / size, float(np.cross(q - p, d) @ n) / size
+    if abs(float((q - p) @ n)) / math.sqrt(size) > TOL:
+        return None
+    for share, long in ((t, f.length), (u, g.length)):
+        if share * long <= TOL or (1 - share) * long <= TOL:
+            return None
+    return tuple(float(c) for c in p + t * d)
 
 
 def _split(b: Building, mesh: Mesh, f: Frame, cuts) -> None:
     section, material = b.sections[f.section], b.materials[b.sections[f.section].material]
     mods = f.mods
-    ri, rj = (f.rigid_zone * o for o in mesh.offsets[f.name])
+    # a release sits at the face of the support, and the offset up to it is rigid whatever the rigid zone factor (ETABS too)
+    ri, rj = (o if "M3" in r.split() else f.rigid_zone * o
+              for o, r in zip(mesh.offsets[f.name], (f.release_i, f.release_j)))
     face_i, face_j = mesh.offsets[f.name]
     points = [(mesh.node(f.i), 0.0), *cuts, (mesh.node(f.j), f.length)]
     turns = [(s, long, axes(p, q, f.angle)) for p, q, s, long in f.pieces]
@@ -277,7 +313,7 @@ def _split(b: Building, mesh: Mesh, f: Frame, cuts) -> None:
         lo, hi = max(face_i, sa) - sa, min(f.length - face_j, sb) - sa
         if hi - lo < 1.0:
             stations = np.array([])
-        elif f.kind == "column":
+        elif f.kind != "beam":
             stations = np.linspace(lo, hi, COLUMN_STATIONS)
         else:
             stations = np.linspace(lo, hi, max(1, math.ceil((hi - lo) / STATION - 0.01)) + 1)

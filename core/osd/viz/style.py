@@ -7,12 +7,13 @@ from __future__ import annotations
 INK, MUTED, GRID, SURFACE = "#191919", "#666666", "#e7e7e7", "#ffffff"
 FRAME = "#9a9a9a"                  # the undeformed structure behind a result
 SERIES = ["#257de0", "#f47230", "#00b894"]                      # identity: at most three in one picture
-KIND = {"column": SERIES[0], "beam": SERIES[1], "wall": SERIES[2], "slab": "#b9b9b9"}
+KIND = {"column": SERIES[0], "beam": SERIES[1], "wall": SERIES[2], "slab": "#b9b9b9", "brace": "#3d3d3d"}
 BLUES = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
 LINES = BLUES[1:]                  # thin lines: the lightest step would not show on white
 ORANGES = ["#fcd9c4", "#f9b590", "#f47230", "#d95a18", "#b1430c", "#863106", "#5a2003"]
 AQUAS = ["#bdeee4", "#7fdcc9", "#00b894", "#009a7b", "#007a62", "#005b49", "#003e32"]
-RAMP = {"column": BLUES, "beam": ORANGES, "wall": AQUAS}
+GREYS = ["#cfcfcf", "#b0b0b0", "#919191", "#737373", "#575757", "#3d3d3d", "#242424"]        # no fourth hue: see above
+RAMP = {"column": BLUES, "beam": ORANGES, "wall": AQUAS, "brace": GREYS}
 POSITIVE, NEGATIVE, NEUTRAL = "#257de0", "#ec4647", "#efefef"
 CRITICAL = "#dc3c3d"
 # demand over capacity: (upper bound, colour, label); a failed check is red whatever its ratio

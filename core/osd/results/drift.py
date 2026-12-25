@@ -28,10 +28,13 @@ class DriftOptions:
 
 
 def with_inertia(b, beam: float, column: float, at_least_modelled: bool):
-    """A copy of the building with these cracked inertias of its beams and columns."""
+    """A copy of the building with these cracked inertias of its concrete beams and columns. Steel does not crack."""
     out = copy.copy(b)
     out.frames = {}
     for f in b.frames.values():
+        if b.sections[f.section].steel:
+            out.frames[f.name] = f
+            continue
         wanted, mods = column if f.kind == "column" else beam, {**b.default_mods.get(f.kind, {}), **f.mods}
         for k in ("I22", "I33"):
             mods[k] = max(wanted, min(mods.get(k, 1.0), 1.0)) if at_least_modelled else wanted
@@ -81,8 +84,10 @@ def check_drift(analysis, options: DriftOptions, design: DesignOptions, log=lamb
                                                     lambda n: str(n).startswith("WDRIFT"), r)
         report.story_drifts[level.name] = {k: (v, k[0].startswith("WDRIFT")) for k, v in by_story.items()}
         report.level_periods[level.name], report.level_r[level.name] = periods, r
-    effective = {(f.kind, f.mods.get("I33", analysis.building.default_mods.get(f.kind, {}).get("I33", 1.0)))
-                 for f in analysis.building.frames.values()}
+    b = analysis.building
+    effective = {(f.kind, f.mods.get("I33", b.default_mods.get(f.kind, {}).get("I33", 1.0)))
+                 for f in b.frames.values() if not b.sections[f.section].steel}
+    effective |= {(f"steel {f.kind}", f.mods.get("I33", 1.0)) for f in b.frames.values() if b.sections[f.section].steel}
     report.modelled = ", ".join(f"{kind}s I {value:g}" for kind, value in sorted(effective))
     report.modifiers = [mc.Finding("Modifiers", mc.INFO, f"Effective I as modelled: {report.modelled}",
                                    "NSCP 208.6.2 item 1, 406.6.3.1.1")]

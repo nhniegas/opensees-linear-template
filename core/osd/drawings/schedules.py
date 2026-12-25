@@ -354,76 +354,113 @@ def _end(release: str) -> str:
 
 
 def steel_pages(steel, building, folder: Path, area: tuple[float, float], order: list[str]) -> list[Page]:
-    """The steel members of every floor with the largest end forces their connections are designed for."""
-    from ezdxf.enums import TextEntityAlignment
+    """The steel members of every floor with the largest end forces their connections are designed for, then the forces that
+    NSCP Part 2A asks of the connections of the seismic frames."""
     from utilities.ordering import natural_key
 
-    row, gap, width = 7.0, 12.0, sum(w for _, w in STEEL_COLUMNS)
-    across = max(1, int((area[0] + gap) // (width + gap)))
     peak = {}
     for name, d in steel.demands.items():
         f = d.forces[:, [0, -1]] / [1e3, 1e3, 1e3, 1e6, 1e6, 1e6]
         peak[name] = [max(-f[..., 0].min(), 0.0), max(f[..., 0].max(), 0.0), *(abs(f[..., k]).max() for k in (1, 2, 5, 4)),
                       (abs(d.torque[0]) + d.torque[1])[:, [0, -1]].max() / 1e6]
-    pages, sheet, column, y = [], None, 0, 0.0
+
+    def cells(name) -> list:
+        d, f = steel.demands[name], building.frames[name]
+        s, ends = building.sections[d.section], (_end(f.release_i), _end(f.release_j))
+        return [name, s.shape.name, s.material, f"{d.length:.0f}", ends[0] if ends[0] == ends[1] else " / ".join(ends),
+                *(f"{v:.0f}" if v >= 0.5 else "-" for v in peak[name])]
+    blocks = []
     for story in order:
-        for kind, label in (("column", "STEEL COLUMN"), ("beam", "STEEL BEAM")):
+        for kind, label in (("column", "STEEL COLUMN"), ("beam", "STEEL BEAM"), ("brace", "STEEL BRACE")):
             names = sorted((n for n, d in steel.demands.items() if d.story == story and d.kind == kind), key=natural_key)
-            started = False
-            while names:
-                room = int((area[1] + y - HEADING) // row) - 2
-                if sheet is None or room < min(3, len(names)):
-                    column, y = column + 1, 0.0
-                    if sheet is None or column >= across:
-                        sheet, column = Sheetful(), 0
-                        pages.append(sheet)
-                    continue
-                part, names = names[:room], names[room:]
-                x0, top = column * (width + gap), y - HEADING
-                sheet.heading(f"{story} {label} SCHEDULE" + (" (CONT.)" if started else ""), x0, top)
-                if story not in sheet.stories:
-                    sheet.stories.append(story)
+            blocks.append((story, f"{story} {label} SCHEDULE", [cells(n) for n in names]))
+    pages = _tables(blocks, STEEL_COLUMNS, 5, "END FORCES, LRFD (kN, kN-m)", folder, area, "steel schedule", "STEEL MEMBER SCHEDULE")
+    t = steel.connections
+    if t is not None and len(t):
+        blocks = [(story, f"{story} SEISMIC CONNECTION FORCES", _connections(t[t["Story"] == story], building)) for story in order]
+        pages += _tables(blocks, CONNECTION_COLUMNS, 3, "REQUIRED STRENGTH, LRFD (kN, kN-m)", folder, area, "steel connections",
+                         "SEISMIC CONNECTION FORCES")
+    return pages
 
-                def put(text, x, wide, line, middle=row / 2, height=2.5):
-                    t = sheet.msp.add_text(text, height=height, dxfattribs={
-                        "layer": sheet.ecc.layer("text"), "style": sheet.ecc.TEXT_STYLE,
-                        "width": WIDTH_FACTOR * min(1.0, 0.92 * wide / (0.95 * WIDTH_FACTOR * height * max(len(text), 1)))})
-                    t.set_placement((x + wide / 2, line - middle), align=TextEntityAlignment.MIDDLE_CENTER)
-                    return t
 
-                x = x0
-                for k, (title, wide) in enumerate(STEEL_COLUMNS):
-                    if k < 5:
-                        put(title, x, wide, top, row)
-                    else:
-                        put(title, x, wide, top - row)
+CONNECTION_COLUMNS = (("MARK", 30.0), ("SHAPE", 40.0), ("AT", 26.0), ("TENS", 20.0), ("COMP", 20.0), ("SHEAR", 20.0), ("M3", 20.0),
+                      ("M2", 20.0), ("NSCP", 24.0))
+
+
+def _connections(t: pd.DataFrame, building) -> list[list]:
+    """Rows of the connection forces; two ends that ask the same become one row."""
+    out: list[list] = []
+    for r in t.to_dict("records"):
+        forces = ["-" if r[k] is None or r[k] != r[k] or abs(r[k]) < 0.5 else f"{r[k]:.0f}" for k in (
+            "Tension (kN)", "Compression (kN)", "Shear (kN)", "M3 (kN-m)", "M2 (kN-m)")]
+        clause = re.search(r"NSCP ([0-9.]+)", str(r["Rule"]))
+        row = [r["Member"], building.sections[r["Section"]].shape.name, r["Place"], *forces, clause.group(1) if clause else "-"]
+        if out and out[-1][0] == row[0] and out[-1][3:] == row[3:]:
+            out[-1][2] = "both ends"
+        else:
+            out.append(row)
+    return out
+
+
+def _tables(blocks: list[tuple], columns: tuple, free: int, group: str, folder: Path, area: tuple[float, float], file: str,
+            title: str) -> list[Page]:
+    """Tables that flow down the columns of the sheets. ``blocks``: (story, heading, rows of texts, the mark first); the columns
+    from ``free`` on stand under the heading ``group``."""
+    from ezdxf.enums import TextEntityAlignment
+
+    row, gap, width = 7.0, 12.0, sum(w for _, w in columns)
+    across = max(1, int((area[0] + gap) // (width + gap)))
+    pages, sheet, column, y = [], None, 0, 0.0
+    for story, heading, rows in blocks:
+        started = False
+        while rows:
+            room = int((area[1] + y - HEADING) // row) - 2
+            if sheet is None or room < min(3, len(rows)):
+                column, y = column + 1, 0.0
+                if sheet is None or column >= across:
+                    sheet, column = Sheetful(), 0
+                    pages.append(sheet)
+                continue
+            part, rows = rows[:room], rows[room:]
+            x0, top = column * (width + gap), y - HEADING
+            sheet.heading(heading + (" (CONT.)" if started else ""), x0, top)
+            if story not in sheet.stories:
+                sheet.stories.append(story)
+
+            def put(text, x, wide, line, middle=row / 2, height=2.5):
+                t = sheet.msp.add_text(text, height=height, dxfattribs={
+                    "layer": sheet.ecc.layer("text"), "style": sheet.ecc.TEXT_STYLE,
+                    "width": WIDTH_FACTOR * min(1.0, 0.92 * wide / (0.95 * WIDTH_FACTOR * height * max(len(text), 1)))})
+                t.set_placement((x + wide / 2, line - middle), align=TextEntityAlignment.MIDDLE_CENTER)
+                return t
+
+            x = x0
+            for k, (name, wide) in enumerate(columns):
+                if k < free:
+                    put(name, x, wide, top, row)
+                else:
+                    put(name, x, wide, top - row)
+                x += wide
+            start = x0 + sum(w for _, w in columns[:free])
+            put(group, start, x0 + width - start, top)
+            for n, cells in enumerate(part):
+                line, x = top - (n + 2) * row, x0
+                for k, (text, (_, wide)) in enumerate(zip(cells, columns)):
+                    t = put(str(text).upper(), x, wide, line)
+                    if k == 0:
+                        sheet.where.setdefault(cells[0], (_at(t).x, _at(t).y, min(wide, 0.95 * WIDTH_FACTOR * 2.5 * len(cells[0])) / 2, 1.5))
                     x += wide
-                start = x0 + sum(w for _, w in STEEL_COLUMNS[:5])
-                put("END FORCES, LRFD (kN, kN-m)", start, x0 + width - start, top)
-                for n, name in enumerate(part):
-                    d, line = steel.demands[name], top - (n + 2) * row
-                    s, f = building.sections[d.section], building.frames[name]
-                    ends = _end(f.release_i), _end(f.release_j)
-                    cells = [name, s.shape.name, s.material, f"{d.length:.0f}", ends[0] if ends[0] == ends[1] else " / ".join(ends),
-                             *(f"{v:.0f}" if v >= 0.5 else "-" for v in peak[name])]
-                    x = x0
-                    for k, (text, (_, wide)) in enumerate(zip(cells, STEEL_COLUMNS)):
-                        t = put(str(text).upper(), x, wide, line)
-                        if k == 0:
-                            sheet.where[name] = (_at(t).x, _at(t).y, min(wide, 0.95 * WIDTH_FACTOR * 2.5 * len(name)) / 2, 1.5)
-                        x += wide
-                low, thin = top - (len(part) + 2) * row, {"layer": sheet.ecc.layer("symbols")}
-                thick = {"layer": sheet.ecc.layer("schedule")}
-                sheet.msp.add_lwpolyline([(x0, top), (x0 + width, top), (x0 + width, low), (x0, low)], close=True, dxfattribs=thick)
-                sheet.msp.add_line((x0, top - 2 * row), (x0 + width, top - 2 * row), dxfattribs=thick)
-                sheet.msp.add_line((start, top - row), (x0 + width, top - row), dxfattribs=thin)
-                for n in range(1, len(part)):
-                    sheet.msp.add_line((x0, top - (n + 2) * row), (x0 + width, top - (n + 2) * row), dxfattribs=thin)
-                x = x0
-                for k, (_, wide) in enumerate(STEEL_COLUMNS[:-1]):
-                    x += wide
-                    sheet.msp.add_line((x, top if k < 5 else top - row), (x, low), dxfattribs=thin)
-                y = low - 4.0
-                started = True
-    return [sheet.save(folder / f"steel schedule {n + 1}.dxf", "STEEL MEMBER SCHEDULE - " + ", ".join(sheet.stories))
-            for n, sheet in enumerate(pages)]
+            low, thin = top - (len(part) + 2) * row, {"layer": sheet.ecc.layer("symbols")}
+            thick = {"layer": sheet.ecc.layer("schedule")}
+            sheet.msp.add_lwpolyline([(x0, top), (x0 + width, top), (x0 + width, low), (x0, low)], close=True, dxfattribs=thick)
+            sheet.msp.add_line((x0, top - 2 * row), (x0 + width, top - 2 * row), dxfattribs=thick)
+            sheet.msp.add_line((start, top - row), (x0 + width, top - row), dxfattribs=thin)
+            for n in range(1, len(part)):
+                sheet.msp.add_line((x0, top - (n + 2) * row), (x0 + width, top - (n + 2) * row), dxfattribs=thin)
+            x = x0
+            for k, (_, wide) in enumerate(columns[:-1]):
+                x += wide
+                sheet.msp.add_line((x, top if k < free else top - row), (x, low), dxfattribs=thin)
+            y = low - 4.0
+            started = True
+    return [sheet.save(folder / f"{file} {n + 1}.dxf", f"{title} - " + ", ".join(sheet.stories)) for n, sheet in enumerate(pages)]

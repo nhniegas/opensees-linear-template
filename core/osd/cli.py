@@ -55,7 +55,9 @@ def _design(job, a):
     save_summary(run, folder / "summary.json")
     d = run.design
     for name, table in (("beams", d.beams), ("columns", d.columns), ("joints", d.joints), ("slabs", d.slabs.table),
-                        ("walls", d.wall_design.table), ("steel", d.steel and d.steel.table), ("steel_end_forces", d.steel and d.steel.end_forces)):
+                        ("walls", d.wall_design.table), ("steel", d.steel and d.steel.table), ("steel_end_forces", d.steel and d.steel.end_forces),
+                        ("steel_joints", d.steel and d.steel.joints), ("steel_connections", d.steel and d.steel.connections),
+                        ("steel_brace_lines", d.steel and d.steel.lines), ("steel_stability", d.steel and d.steel.stability and d.steel.stability.table)):
         if table is not None and len(table):
             table.to_csv(folder / f"{name}.csv", index=False, encoding="utf-8-sig")
     if run.irregularity:
@@ -107,6 +109,9 @@ def _outcome(job, run) -> bool:
         say("  " + line)
     for note in run.notes:
         say(note)
+    if run.design.steel is not None:
+        for note in run.design.steel.notes:
+            say(f"Steel: {note}")
     if run.irregularity:
         for x in run.irregularity.irregular:
             say(f"IRREGULAR - {x}")

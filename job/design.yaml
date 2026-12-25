@@ -29,8 +29,14 @@ steel:
   total_limit: 240            # HOLD - under dead and live load, L / this
   net_area: 1.0               # effective net area / gross area at the connections (NSCP 504.3)
   target_ratio: 1.0           # largest strength ratio
-  members: {}                 # unbraced lengths other than those read from the model, by member, e.g.
-                              #   2F-C1: {Kx: 1.2, Ky: 1.0, Lx: 4000, Ly: 4000}, 2FBY-1: {Lb: 2000, Cb: 1.0}   (mm)
+  members: {}                 # unbraced lengths other than those read from the model, by member or pattern of names, e.g.
+                              #   2F-C1: {Kx: 1.2, Ky: 1.0, Lx: 4000, Ly: 4000}, "2FGX-*": {Lb: 2000, Cb: 1.0}   (mm)
+  # Steel frames that carry the earthquake (NSCP Chapter 5, Part 2A; AISC 341)
+  moment_frames: auto         # HOLD - SMRF, OMRF or none; auto: those of the system in criteria.yaml
+  braced_frames: auto         # HOLD - SCBF, OCBF or none
+  omega0: auto                # HOLD - overstrength factor; auto: NSCP Table 208-11 for the system. One value for both directions
+  hinge: 0.5                  # HOLD - plastic hinges of moment beams, from the column face, in beam depths: from the connection chosen
+  stability: auto             # nominal, direct (NSCP A-7), or auto: nominal while second-order drift is at most 1.1 of the first (NSCP 503)
 
 # Slabs (NSCP 406-408): bars in mm. Any field of SlabOptions in core/sdt/design/concrete/slabs/design.py.
 slabs: {fy: 414, bar: 12, max_spacing: 300}

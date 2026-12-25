@@ -65,7 +65,7 @@ def read_options(source=None) -> LoopOptions:
         raise ValueError("loop.yaml: column_max_ratio is at least 1; beam_min_ratio is 0.3 (NSCP 418.6.2.1) to 1")
     if values["walls"]["decides"] not in ("displacement", "stress"):
         raise ValueError("loop.yaml: walls.decides is displacement or stress")
-    for kind in ("columns", "girders", "beams"):
+    for kind in ("columns", "girders", "beams", "braces"):
         for name in values["steel"][kind]:
             try:
                 shapes.shape(str(name))

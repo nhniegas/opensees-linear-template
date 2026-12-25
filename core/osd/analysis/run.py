@@ -15,6 +15,8 @@ from osd.model.building import G, Building
 from osd.model.mesh import Mesh, build_mesh
 from osd.results.story import story_levels
 
+NOTIONAL = 0.002                      # of the gravity load, sideways (NSCP 503.2.2.1)
+
 
 @dataclass
 class Case:
@@ -50,6 +52,7 @@ class Settings:
     modes: int = 12
     amplify: dict[str, dict[str, float]] = field(default_factory=dict)   # Ax: direction -> story -> factor
     pdelta: bool = True
+    periods: dict[str, float] = field(default_factory=dict)   # direction -> period for the static forces, instead of the model's
 
 
 @dataclass
@@ -67,6 +70,8 @@ class Analysis:
     station_x: np.ndarray             # distance from node I of the element
     piers: list[Cut] = field(default_factory=list)
     seconds: float = 0.0
+    # gravity pattern -> direction -> member forces under 0.002 of its load sideways (NSCP 503.2.2.1); with steel columns only
+    notional: dict[str, dict[str, np.ndarray]] = field(default_factory=dict)
 
     def case(self, name: str, step: int | None = None) -> Case:
         return next(c for c in self.cases if c.name == name and (step is None or c.step == step))
@@ -194,6 +199,15 @@ def analyze(b: Building, settings: Settings, log=lambda text: None) -> Analysis:
     for name, pattern in b.patterns.items():
         if pattern.kind not in ("Seismic", "Wind", "Seismic (Drift)"):
             static(name, loads.nodal[name], None, loads.pieces[name])
+    notional: dict[str, dict[str, np.ndarray]] = {}
+    if any(f.kind == "column" and b.sections[f.section].steel for f in b.frames.values()):
+        for name in [c.name for c in cases]:
+            down = np.maximum(-loads.nodal[name][:, 2], 0.0)
+            for column, direction in enumerate("XY"):
+                nodal = empty.copy()
+                nodal[:, column] = NOTIONAL * down
+                notional.setdefault(name, {})[direction] = static("notional", nodal).F
+                cases.pop()
 
     statics: dict[str, SeismicForces] = {}
     if settings.seismic and modes is not None:
@@ -205,7 +219,7 @@ def analyze(b: Building, settings: Settings, log=lambda text: None) -> Analysis:
         loose = np.flatnonzero(~on_floor & (engine.node_mass > 0) & (engine.xyz[:, 2] > base + 1.0))
         for name, (direction, sign, capped) in settings.seismic_cases.items():
             column = 0 if direction == "X" else 1
-            period = float(modes.periods[int(np.argmax(modes.mass_ratio[:, column]))])
+            period = settings.periods.get(direction) or float(modes.periods[int(np.argmax(modes.mass_ratio[:, column]))])
             force = static_forces(s, direction, period, engine.floors, base, capped, by_story.get(s.top),
                                   (engine.xyz[loose, 2], engine.node_mass[loose]))
             statics[name] = force
@@ -224,7 +238,7 @@ def analyze(b: Building, settings: Settings, log=lambda text: None) -> Analysis:
     if settings.seismic and modes is not None and settings.spectra:
         scales = _spectra(settings, engine, modes, recovery, statics, cases, static, piers, drift)
     return Analysis(b, mesh, loads, engine, settings, cases, modes, statics, scales, recovery.index, recovery.x, piers,
-                    time.perf_counter() - start)
+                    time.perf_counter() - start, notional)
 
 
 def _spectra(settings, engine, modes, recovery, statics, cases, static, piers, drift) -> dict[str, float]:

@@ -69,14 +69,14 @@ def model_scene(b, by: str = "type", slabs: bool = True) -> Scene:
     for s in solids:
         count[s.kind] += 1
     scene = Scene("Structural model" if by == "type" else "Member sizes", ", ".join(
-        _count(count[k], k) for k in ("column", "beam", "wall", "slab") if count[k]), levels=_levels(b))
+        _count(count[k], k) for k in ("column", "beam", "brace", "wall", "slab") if count[k]), levels=_levels(b))
     story = {**{f.name: f.story for f in b.frames.values()}, **{w.name: w.story for w in b.walls.values()},
              **{s.name: s.story for s in b.slabs.values()}}
 
     def text(s):
         return f"{s.name}<br>{s.kind}, {s.group}<br>{story[s.name]}"
 
-    for kind in ("slab", "column", "beam", "wall"):
+    for kind in ("slab", "column", "beam", "brace", "wall"):
         own = [s for s in solids if s.kind == kind]
         if not own:
             continue
@@ -190,7 +190,7 @@ def _split_sign(base, tip, v):
 
 
 def force_scene(analysis, load, force: str, step: int | None = None, scale: float | None = None,
-                envelope=None, kinds=("beam", "column")) -> Scene:
+                envelope=None, kinds=("beam", "column", "brace")) -> Scene:
     """Diagram of ``force`` (P V2 V3 T M2 M3) on every member. ``envelope``: (high, low) arrays in
     place of a load, ``load`` then being its name. ``scale``: mm on the picture per N or N-mm."""
     if force not in results.FORCES:

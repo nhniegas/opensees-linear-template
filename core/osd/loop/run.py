@@ -26,7 +26,7 @@ from osd.irregularity.seismic_factors import redundancy, torsion_amplification
 from osd.loop.bench import OpenSeesBench
 from osd.loop.settings import LoopOptions, read_options
 from osd.loop.sizes import accept_sizes, concrete_volume, member_sizes, steel_weight  # noqa: F401 - accept_sizes is used from here
-from osd.loop.steel import resize_steel
+from osd.loop.steel import by_size, resize_steel, stiffen_steel
 from osd.results.drift import DriftOptions, drift_text
 
 SAME = 0.005             # Ax and rho closer than this are the same
@@ -160,7 +160,8 @@ def run_loop(build, settings, design: DesignOptions | None = None, drift: DriftO
     if steel is not None:
         for n, why in steel.failing.items():
             failing[n] = why
-            stuck.setdefault(n, "no section of its list in loop.yaml passes" if summary["listed"].get(n)
+            stuck.setdefault(n, "a larger section does not cure it: brace it, or change the frame" if by_size(steel.checks[n]) else
+                             "no section of its list in loop.yaml passes" if summary["listed"].get(n)
                              else "loop.yaml has no steel sections for it to take")
     return LoopResult(
         bench.building.title, status, iterations, changes, before, member_sizes(bench.building), volume,
@@ -178,6 +179,9 @@ def _sizes(bench, given: dict, grown: set[str], shrink: bool) -> dict:
     out, listed = None, {}
     for turn in range(int(given["rounds"]) + 1):
         changes, listed, settled = resize_steel(bench, given, grown, shrink and turn == 0)
+        while bench.settings.resize_for_drift and (stiffer := stiffen_steel(bench, given, grown)):       # larger beams ask for larger columns: checked again
+            more, listed, settled = resize_steel(bench, given, grown, False)
+            changes += stiffer + more
         if out is not None:
             out["changes"] += changes
             if not changes:

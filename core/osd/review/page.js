@@ -26,7 +26,7 @@
   d.caseOf = Object.fromEntries(d.cases.map((c, k) => [c.name, k]));
   d.strength = d.combos.map((c, k) => c.strength ? k : -1).filter(k => k >= 0);
   const design = k => items[k].kind === "slab" ? null : d.design[items[k].name];
-  const inFrame = items.map((t, k) => k).filter(k => ["beam", "column"].includes(items[k].kind));
+  const inFrame = items.map((t, k) => k).filter(k => ["beam", "column", "brace"].includes(items[k].kind));
   const inWall = items.map((t, k) => k).filter(k => items[k].kind === "wall");
   const shapeRow = new Int32Array(N).fill(-1);
   [...inFrame, ...inWall].forEach((k, n) => { shapeRow[k] = n; });
@@ -34,15 +34,15 @@
   const slabFails = k => (d.slabs[items[k].name] || []).some(p => p.Result !== "PASS");
 
   // ---- state ----
-  const KIND = { column: "#257de0", beam: "#f47230", wall: "#00b894", slab: "#b9b9b9" };
-  const KINDS = { column: "Columns", beam: "Beams", wall: "Walls", slab: "Slabs" };
+  const KIND = { column: "#257de0", beam: "#f47230", brace: "#3d3d3d", wall: "#00b894", slab: "#b9b9b9" };
+  const KINDS = { column: "Columns", beam: "Beams", brace: "Braces", wall: "Walls", slab: "Slabs" };
   const BANDS = [[0.5, "#b6d5f8", "up to 0.50"], [0.7, "#6aabf1", "0.50 to 0.70"], [0.9, "#2370cd", "0.70 to 0.90"], [1, "#0e3d7e", "0.90 to 1.00"], [Infinity, "#dc3c3d", "over 1.00, or fails"]];
   const NONE = "#d9d9d9", POS = "#257de0", NEG = "#ec4647";
-  const RAMP = { column: ["#cce3fd", "#6aabf1", "#2370cd", "#0e3d7e"], beam: ["#fcd9c4", "#f47230", "#b1430c", "#5a2003"], wall: ["#bdeee4", "#00b894", "#007a62", "#003e32"], slab: ["#e2e2e2", "#8a8a8a"] };
+  const RAMP = { column: ["#cce3fd", "#6aabf1", "#2370cd", "#0e3d7e"], beam: ["#fcd9c4", "#f47230", "#b1430c", "#5a2003"], brace: ["#cfcfcf", "#919191", "#575757", "#242424"], wall: ["#bdeee4", "#00b894", "#007a62", "#003e32"], slab: ["#e2e2e2", "#8a8a8a"] };
   const MARKS = { checked: ["Checked", "#2370cd"], revise: ["For revision", "#dc3c3d"], question: ["Question", "#f47230"] };
   const FORCE = { M3: "Moment M3", V2: "Shear V2", P: "Axial P", M2: "Moment M2", V3: "Shear V3", T: "Torsion T" };
   const S = { view: "3d", where: "", show: "members", load: { kind: "env", at: 0 }, colour: Object.keys(d.design).length ? "ratio" : "type", labels: "none", scale: 0,
-    stories: new Set(d.stories.map(s => s[0])), kinds: new Set(["column", "beam", "wall", "slab"]), sel: -1, tab: "Forces", sheet: "Summary", alone: false, play: false, table: "", sort: null, filter: "", chart: "Inelastic" };
+    stories: new Set(d.stories.map(s => s[0])), kinds: new Set(["column", "beam", "brace", "wall", "slab"]), sel: -1, tab: "Forces", sheet: "Summary", alone: false, play: false, table: "", sort: null, filter: "", chart: "Inelastic" };
 
   // ---- marks: kept in this browser, saved to a file for the job ----
   const KEY = "osd-review:" + d.title + ":" + location.pathname;
@@ -685,7 +685,7 @@ void main() { vC = aC; gl_Position = item(aK).a > 0.0 ? uM * vec4(aP, 1.0) : vec
     if (S.sheet === "Summary") {
       const group = kind => { const have = items.map((t, k) => k).filter(k => items[k].kind === kind && (kind === "slab" ? d.slabs[items[k].name] : design(k))), bad = have.filter(k => failing.includes(k)).length; return have.length ? `<div><b class="${bad ? "bad" : ""}">${bad ? `${bad} of ${have.length}` : have.length}</b><span>${KINDS[kind].toLowerCase()} ${bad ? "fail" : "pass"}</span></div>` : ""; };
       const m = d.shapes.filter(s => s.kind === "mode").slice(0, 3), held = live(marks);
-      out = `<div class="tiles">${["beam", "column", "wall", "slab"].map(group).join("")}${m.length ? `<div><b>${m.map(s => s.T.toFixed(2)).join(" / ")}</b><span>first periods, s</span></div>` : ""}<div><b>${d.cases.length} / ${d.combos.length}</b><span>load cases / combinations</span></div>${held.length ? `<div><b>${held.filter(q => q.status === "checked").length} / ${held.filter(q => q.status !== "checked").length}</b><span>marked checked / open</span></div>` : ""}</div>` +
+      out = `<div class="tiles">${["beam", "column", "brace", "wall", "slab"].map(group).join("")}${m.length ? `<div><b>${m.map(s => s.T.toFixed(2)).join(" / ")}</b><span>first periods, s</span></div>` : ""}<div><b>${d.cases.length} / ${d.combos.length}</b><span>load cases / combinations</span></div>${held.length ? `<div><b>${held.filter(q => q.status === "checked").length} / ${held.filter(q => q.status !== "checked").length}</b><span>marked checked / open</span></div>` : ""}</div>` +
         (d.notes.length ? `<ul>${d.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : "") + (sheet("Open items") ? `<h3 style="margin:4px 0">Open items</h3>${big(sheet("Open items"), "Open items")}` : Object.keys(d.design).length ? "<p>No open items.</p>" : "<p>This page has the analysis only: the members were not designed.</p>") + `<p class="note">Made ${esc(d.made)} with template ${esc(d.version)}.</p>`;
     } else if (S.sheet === "Failing") {
       const t = { h: ["Member", "Story", "Section", "Ratio", "Why"], r: failing.map(k => { const q = design(k), t = items[k]; return [t.name, t.story, t.sec, ratioOf(k) ?? "", q ? q.status : (d.slabs[t.name] || []).filter(p => p.Result !== "PASS").map(p => p.Flags).join("; ")]; }).sort((a, b) => (b[3] || 0) - (a[3] || 0)) };

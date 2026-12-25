@@ -339,9 +339,10 @@ class Engine:
             springs = []
             for k, e in enumerate(self.mesh.elements):
                 rise = e.R[0, 2] * e.L
-                if abs(e.R[0, 2]) > 0.7:
+                brace = self.mesh.building.frames[e.frame].kind == "brace"
+                if brace or abs(e.R[0, 2]) > 0.7:
                     low, high = (e.ni, e.nj) if rise > 0 else (e.nj, e.ni)
-                    springs.append((low, high, -axial[k] / abs(rise)))
+                    springs.append((low, high, -axial[k] / (e.L if brace else abs(rise))))    # P sin / (L sin) of a brace
             springs += self._wall_springs()
             self.springs = [s for s in springs if abs(s[2]) > 1e-9]
             now = np.array([s[2] for s in springs])

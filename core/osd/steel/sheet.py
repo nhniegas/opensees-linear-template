@@ -44,6 +44,7 @@ def member_tables(design: SteelDesign, name: str, b) -> list[Table]:
         rows += [["Flanges braced at (m)", places], ["Top flange along the slab", "held all along (given in design.yaml)" if br.top_held else "not counted"]]
     out.append(Table("Unbraced lengths", ["Item", "Value"], rows,
                      "Braced where another member meets it at 30 degrees or more, and at its ends." if d.kind == "beam" else
+                     "Between its joints: a brace that crosses it holds it in their plane only." if d.kind == "brace" else
                      "Between the floors that hold the column line each way."))
     flex, comp = nscp.flexural_elements(s, m.fy), nscp.compression_elements(s, m.fy)
     out.append(Table("Local buckling (NSCP Tables 502.4.1 and 502.4.2)", ["Element", "Width / thickness", "Limits", "Class"], [
@@ -75,7 +76,8 @@ def member_tables(design: SteelDesign, name: str, b) -> list[Table]:
         ["Combination", q[1] + (" (spectrum: signs taken both ways)" if v["spectral"] else "")], ["At (m from the start)", f"{q[2] / 1e3:.2f}"],
         ["Pu, Mu3, Mu2", f"{_n(P)} kN, {_n(M3)} kN-m, {_n(M2)} kN-m"], ["B1 about the strong and weak axis", " and ".join(f"{x:.2f}" for x in v["B1"])],
         ["phi Pn, phi Mn3, phi Mn2", f"{_n(v['Pc'] / KN)} kN, {_n(v['Mcx'] / KNM)} kN-m, {_n(v['minor'].value / KNM)} kN-m"],
-        [form, f"{numbers} = {q[0]:.2f}"]], f"NSCP {q[3]}; B1: NSCP 503.2.1.2. The P-Delta of the building is in the analysis."))
+        [form, f"{numbers} = {q[0]:.2f}"]], f"NSCP {q[3]}; B1: NSCP 503.2.1.2. The P-Delta of the building is in the analysis."
+        + (" Direct analysis: 0.8 EI and 0.8 EA, notional loads (NSCP A-7)." if d.soft < 1 else "")))
     q, at = c.ratios["Shear"], v["V"]
     out.append(Table("Shear", ["Item", "Value"], [
         ["Combination", q[1]], ["Vu2 / phi Vn2 (kN)", f"{_n(abs(at[1]) / KN)} / {_n(v['shear2'].value / KN)}"],
@@ -104,6 +106,43 @@ def member_tables(design: SteelDesign, name: str, b) -> list[Table]:
             for w, k, x in (("Live load", "live", o.live_limit), ("Total", "total", o.total_limit))],
             f"L = {_n(q['span'], 0)} mm" + (", twice the overhang." if q["cantilever"] else ".")
             + " NSCP 512.3 leaves the limits to the engineer: they are values of design.yaml."))
+    out += _seismic(design, d, c, b)
     if c.notes:
         out.append(Table("Notes", ["Note"], [[x] for x in c.notes]))
+    return out
+
+
+STRENGTH = ("Axial and bending", "Shear", "Live load deflection", "Total deflection")
+
+
+def _seismic(design: SteelDesign, d, c, b) -> list[Table]:
+    """The rules of Part 2A for a member of a steel frame that carries the earthquake."""
+    q = c.values.get("seismic")
+    if not q:
+        return []
+    out = [Table(f"Seismic rules, {q['frame']} (NSCP Part 2A)", ["Check", "Ratio", "Governing", "Clause"], [
+        [name, f"{r[0]:.2f}", r[1], f"NSCP {r[3]}"] for name, r in c.ratios.items() if name not in STRENGTH and not name.startswith("Torsion")],
+        f"Ry = {q['Ry']:g}, Rt = {q['Rt']:g}. Overstrength factor {d.role.omega:g}: largest compression {_n(d.role.push / KN)} kN, "
+        f"tension {_n(d.role.pull / KN)} kN.")]
+    if "chevron" in q:
+        v = q["chevron"]
+        out.append(Table("Beam at its braces (NSCP 526.4.1, 527.3)", ["Item", "Value"], [
+            ["Braces", "; ".join(v["parts"])], ["Force of the braces on the beam, down (kN)", _n(v["Q"] / KN)],
+            ["Mu, Vu, Nu", f"{_n(v['M'] / KNM)} kN-m, {_n(v['V'] / KN)} kN, {_n(v['N'] / KN)} kN"],
+            ["phi Mn (kN-m)", f"{_n(v['phiMn'] / KNM)} with Lb = {_n(v['Lb'], 0)} mm"]],
+            "The braces give no support to dead and live load. The beam is taken as simply supported."))
+    t = design.connections
+    rows = [] if t is None else t[t["Member"] == d.name].to_dict("records")
+    if rows:
+        keys = ["Place", "Tension (kN)", "Compression (kN)", "Shear (kN)", "M3 (kN-m)", "M2 (kN-m)"]
+        out.append(Table("Forces for the design of its connections", keys, [
+            [str(r[k]) if k == "Place" else "-" if r[k] is None or r[k] != r[k] else _n(r[k]) for k in keys] for r in rows], rows[0]["Rule"] + "."))
+    t = design.joints
+    rows = [] if t is None else t[(t["Column"] == d.name) | t["Beams"].str.split().apply(lambda x: d.name in x)].to_dict("records")
+    if rows:
+        keys = ["Story", "Column", "Beams along", "Column / beam", "Panel ratio", "Doubler plates (mm, total)", "Continuity plates"]
+        out.append(Table("Moment connections", keys, [["-" if r[k] is None or r[k] != r[k] else f"{r[k]:g}" if isinstance(
+            r[k], float) else str(r[k]) for k in keys] for r in rows],
+            "Panel zone: NSCP 522.3, 510.10.6, with 1.1RyMp in the beams. Continuity plates by NSCP 524.5: the qualified connection "
+            "decides them in a special frame (NSCP 522.5). The panel zone of an ordinary frame may take the forces of the analysis (NSCP 524.3)."))
     return out

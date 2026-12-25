@@ -68,8 +68,10 @@ def summary(analysis, design=None) -> dict:
     if design is not None:
         found = ratios(design)
         kind = {f.name: f.kind for f in a.building.frames.values()}
-        for k in ("beam", "column"):
+        for k in ("beam", "column", "brace"):
             own = {n: r for n, r in found.items() if kind.get(n) == k}
+            if k == "brace" and not own:
+                continue
             values = {n: r.value for n, r in own.items() if np.isfinite(r.value)}
             if values:
                 worst = max(values, key=values.get)

@@ -96,10 +96,18 @@ def _steel(b: Building, mesh) -> list[tuple[str, str]]:
     rigid = [f.name for f in own if f.kind == "beam" and any(
         "M3" not in r and any(b.frames[g].kind == "column" for g in framing.at[framing.nodes[f.name][-k][0]])
         for k, r in enumerate((f.release_i, f.release_j)))]
-    if rigid:
-        out.append(("WARN", f"{len(rigid)} steel beams have a moment connection to a column ({', '.join(rigid[:5])}"
-                            f"{', ...' if len(rigid) > 5 else ''}): seismic detailing of steel frames (NSCP Chapter 5, Part 2A; AISC 341) is not checked yet. "
+    mixed = [n for n in rigid if any(b.frames[g].kind == "column" and not b.sections[b.frames[g].section].steel
+                                     for end in (0, -1) for g in framing.at[framing.nodes[n][end][0]])]
+    if mixed:
+        out.append(("WARN", f"{len(mixed)} steel beams have a moment connection to a concrete column ({', '.join(mixed[:5])}"
+                            f"{', ...' if len(mixed) > 5 else ''}): NSCP Part 2A has no rules for it, and none are checked. "
                             "Beams that carry gravity only: pinned=True"))
+    for f in own:
+        if f.kind == "brace":
+            for end in (0, -1):
+                node = framing.nodes[f.name][end][0]
+                if len(framing.at[node]) == 1 and node not in mesh.supports and node not in framing.walls:
+                    out.append(("FAIL", f"brace {f.name} meets nothing at its {'top' if end else 'foot'}"))
     return out
 
 

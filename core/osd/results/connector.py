@@ -109,7 +109,7 @@ class ModelTables:
 
     def _by_frame(self, columns) -> pd.DataFrame:
         return pd.DataFrame([{"Story": f.story, "Label": self.bay[f.name], "UniqueName": f.name, **columns(f)}
-                             for f in self.b.frames.values()])
+                             for f in self.b.frames.values() if f.kind != "brace"])
 
     def _supports(self) -> pd.DataFrame:
         return pd.DataFrame([{"Story": self.story_of(self.xyz[n][2]), "Label": str(n + 1), "UniqueName": str(n + 1),

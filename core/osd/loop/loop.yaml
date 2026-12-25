@@ -53,6 +53,7 @@ steel:
   columns: []
   girders: []
   beams: []
+  braces: []
   groups: {}
   rounds: 4                 # steel and concrete by turns, at most
 

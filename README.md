@@ -1,10 +1,10 @@
 # OpenSees linear design template
 
-Linear static and response spectrum analysis of reinforced concrete buildings, with steel members where wanted, in OpenSeesPy, with member design to
+Linear static and response spectrum analysis of reinforced concrete and steel buildings in OpenSeesPy, with member design to
 **NSCP 2015**: from a building written in Python to the report and the drawings, without ETABS.
 
-It covers concrete frames and shear walls, wide-flange and tube steel members, curved beams, membrane slabs and rigid
-diaphragms. The design rules for concrete are those of
+It covers concrete frames and shear walls, wide-flange and tube steel members, steel moment frames and braced frames,
+curved beams, membrane slabs and rigid diaphragms. The design rules for concrete are those of
 [structural-design-toolkit](https://github.com/nhniegas/structural-design-toolkit) (sdt), copied unchanged into
 `core/sdt`. ETABS is used only to check the template; a job does not need it.
 
@@ -127,10 +127,41 @@ design examples, and as in the steel module of sdt.
   K is 1.0. Give `members` there for other values.
 - **Deflection limits**: L/360 live and L/240 total at the start. NSCP 512.3 gives no numbers: confirm them.
 - **`osd loop`** takes the lightest section that passes from the lists of the job (`steel:` in `loop.yaml`), of the same family
-  as the one in the model. With an empty list the size stays. It sizes steel for strength and deflection, not for story drift.
+  as the one in the model. With an empty list the size stays. Where steel frames carry the earthquake and a story drift is over
+  its limit, it stiffens the braces of that story, or the columns and beams of its moment frames. A beam that only lacks bracing
+  keeps its size and is reported.
 - The steel beam is not composite with the slab. For the slab design it counts as the concrete beam of the same stiffness.
-- **Not checked yet**: seismic detailing of steel frames (NSCP Chapter 5, Part 2A; AISC 341), notional loads and reduced
-  stiffness (NSCP 503), the joint between a steel beam and a concrete column. `osd check` warns of moment-connected steel.
+- **A pinned beam is pinned at the face of its support**, as in ETABS: its end shear bends the column with half the column depth
+  as arm.
+- **Stability** (NSCP 503, Appendix A-7): notional loads of 0.2 % of the gravity load, K = 1.0. Above a second-order drift of 1.1
+  times the first-order one, the steel members take their forces from a direct analysis with 0.8 EI, 0.8 EA and 0.3 %.
+- **Not covered**: the joint between a steel beam and a concrete column. `osd check` warns of one with a moment connection.
+
+### Steel frames for the earthquake
+
+```python
+b.brace("2F-BRA1", ("A", "1"), ("A", 3500), "2F", "HSS8X8X5/8_A500")     # from the level below up to the story, pinned
+b.steel("X", 345, 450, ry=1.1, rt=1.1)                                   # Ry and Rt of a steel that NSCP Table 519-1 does not have
+```
+
+Beams welded to steel columns are moment frames; braces make braced frames. `system` in `criteria.yaml` says which rules they
+follow, by its row in NSCP Table 208-11B; `moment_frames` and `braced_frames` in `design.yaml` say it when the two differ.
+
+| System | Key | Seismic zone 4 | Checked (NSCP Chapter 5, Part 2A; AISC 341-05) |
+|---|---|---|---|
+| SMRF | `SC1` | no height limit | steel grade, width-thickness, strong column and weak beam, beam bracing, shear with hinges, panel zone |
+| OMRF | `SC3` | **not permitted** | steel grade, connection forces |
+| SCBF | `SB3` | 30 m | steel grade, width-thickness, brace slenderness, share of the braces in tension, beams at V and inverted V braces |
+| OCBF | `SB4` | **not permitted** | steel grade, slenderness of V braces, beams at V and inverted V braces |
+
+- Columns with more than 0.4 of their strength used take the overstrength forces alone (NSCP 521.3).
+- **Connection forces**: `steel_connections.csv` and a schedule sheet give what NSCP Part 2A asks of beam ends, braces and column
+  bases. Doubler and continuity plates are in `steel_joints.csv`. The connections themselves are the engineer's.
+- `drawings` adds the elevations of these frames, with their moment connections.
+- NSCP 522.8 prints 0.06 r E/Fy for the bracing of beams in a SMRF, AISC 341 has 0.086: the NSCP value is used. Where NSCP
+  Table 521-1 has a misprint, the AISC 341-05 form is used, and said so in `core/osd/steel/seismic.py`.
+- Not covered: collectors, column splices, gussets, intermediate moment frames, eccentric and buckling-restrained braces. One
+  overstrength factor serves both directions. The weak story check counts concrete columns only.
 
 ## Going through a model: `osd review`
 
@@ -160,6 +191,7 @@ each measured against the largest force of that member and case.
 | `wall1`: 4 levels, frame and shear walls, 84 members | 1.4 % | 74 % |
 | `curve1`: 2 levels, curved girder, curved cantilever and arch, 30 members | 0.3 % without wind (wind 3.3 %) | 77 % (91 % without wind) |
 | `steel1`: 2 levels, concrete frame with a steel bay and a steel girder curved in plan, 42 members | 0.1 % | 99 % (the rest: 3.4 % apart in the torsion of six columns) |
+| `steel2`: 4 levels, steel moment frames and braced frames, 154 members | 0.04 % | 98 % (the rest: small weak-axis forces and torsion of columns, at most 0.1 kN and 0.7 kN-m apart) |
 | a full-size frame of 2,602 members (not in this repository) | 0.7 % | 92 % (95 % of the forces over a quarter of the largest, away from its basement wall) |
 | a full-size frame of 2,728 members (not in this repository) | 0.2 % | 91 % (97 %) |
 | a full-size frame of 2,521 members (not in this repository) | 0.1 % | 92 % without wind (earthquake 98 %, gravity 83 %) |
@@ -214,7 +246,7 @@ table and the loop give the use of the **section's limits** (most steel, most sh
 
 ## Not covered
 
-Steel connections, steel seismic systems, braces and trusses, slabs as shells, foundations (reactions are given), nonlinear analysis, search for the cheapest frame. Slab panels
+Steel connections, trusses, angles and channels, cold-formed purlins, slabs as shells, foundations (reactions are given), nonlinear analysis, search for the cheapest frame. Slab panels
 are designed whole: the slab around an opening is detailed by hand. The least wind load of NSCP 207B.4.7 is compared in the
 report, not run as a load case.
 

@@ -20,6 +20,7 @@ from osd.viz import geometry, results, stories
 FORCES = ("P", "V2", "V3", "T", "M2", "M3")
 CURVE = 9                       # points of a deflected member
 FULL = 32767
+FRAMES = ("beam", "column", "brace")
 
 GREEK = {"varepsilon": "ε", "phi": "φ", "rho": "ρ", "Delta": "Δ", "Sigma": "Σ", "sigma": "σ", "alpha": "α", "lambda": "λ",
          "ell": "ℓ", "beta": "β", "delta": "δ", "psi": "ψ", "sqrt": "√", "geq": "≥", "leq": "≤", "times": "×", "Omega": "Ω"}
@@ -151,7 +152,7 @@ def forces(analysis, items_) -> tuple[list[dict], dict[str, np.ndarray], list[li
     walls = []                                               # (place in the arrays, bottom cut, top cut)
     for it in items_:
         start = len(x)
-        if it["kind"] in ("beam", "column"):
+        if it["kind"] in FRAMES:
             for k in mesh.pieces[it["name"]]:
                 rows = range(first[k], first[k + 1])
                 order += rows
@@ -195,7 +196,7 @@ def shapes(analysis, items_, cases: list[dict], modes: int = 6) -> tuple[list[di
         for m in range(min(modes, len(a.modes.periods))):
             wanted.append((a.modes.shapes[m], None, {
                 "name": f"Mode {m + 1}", "kind": "mode", "T": float(a.modes.periods[m]), "mass": [round(100 * float(v), 1) for v in share[m]]}))
-    frames = [it for it in items_ if it["kind"] in ("beam", "column")]
+    frames = [it for it in items_ if it["kind"] in FRAMES]
     walls = [it for it in items_ if it["kind"] == "wall"]
     out, stack = [], []
     for U, F, about in wanted:

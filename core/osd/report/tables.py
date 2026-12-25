@@ -39,6 +39,8 @@ def sheets(analysis, design=None, irregularity=None, drift=None, seismic: bool =
                                                                    columns=i.headers)
     for name, table in (("Beams", beams), ("Columns", columns), ("Joints", joints), ("Steel members", facts.steel(design)),
                         ("Steel end forces", design.steel.end_forces if getattr(design, "steel", None) is not None else None),
+                        *((name, getattr(design.steel, key) if getattr(design, "steel", None) is not None else None) for name, key in (
+                            ("Steel moment joints", "joints"), ("Steel connection forces", "connections"), ("Lines of bracing", "lines"))),
                         ("Walls", facts.walls(design)), ("Slabs", facts.slabs(design))):
         if table is not None:
             out[name] = table

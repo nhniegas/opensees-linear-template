@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from osd.drawings import plans, plot, schedules
+from osd.drawings import elevations, plans, plot, schedules
 from osd.drawings.office import Office, find_office
 from osd.drawings.sheets import CONTENT, Sheet, finish, make_sheet, sheet_problems
 
@@ -189,6 +189,8 @@ def _sheets(building, design, o: dict, work: Path, clouded: set) -> list[Sheet]:
             pad = 3.0 * scale
             window = (size.extmin.x - pad, size.extmin.y - 12.0 * scale, size.extmax.x + pad, size.extmax.y + pad)
             notes = [q.replace("{slab}", plans.slab_note(building, floor.story)) for q in o["plan_notes"]]
+            if any(f.kind == "brace" and f.story == floor.story for f in building.frames.values()):
+                notes.append("A SINGLE HIDDEN LINE BESIDE A BEAM: BRACES BELOW THE FLOOR. SEE THE STEEL FRAME ELEVATIONS.")
             out.append(Sheet(_numbered(o["sheets"]["plans"], n), f"{floor.story} FRAMING PLAN", file, scale, window,
                              where, notes, floor.story, floor.elevation))
 
@@ -216,6 +218,8 @@ def _sheets(building, design, o: dict, work: Path, clouded: set) -> list[Sheet]:
         steel = getattr(design, "steel", None)
         if o["steel_schedule"] and steel is not None:
             add(schedules.steel_pages(steel, building, work, room, chosen), "steel", o["steel_notes"])
+        if o["steel_elevations"] and steel is not None and any(steel.frames):
+            add(elevations.elevation_pages(steel, building, work, room), "elevations", o["elevation_notes"])
         if o["beam_schedule"] and beams is not None and len(beams):
             add(schedules.beam_pages(beams, work, room, float(o["beam_schedule_size"]), order), "beams",
                 o["beam_notes"])

@@ -17,6 +17,7 @@ column_schedule: true
 wall_schedule: true      # when the design has walls
 slab_schedule: true      # when the design has slab panels
 steel_schedule: true     # when the model has steel members
+steel_elevations: true   # the steel frames that carry the earthquake
 stories: []              # blank: all; else a list, e.g. [2F, 3F]
 
 # Framing plans
@@ -32,7 +33,7 @@ wall_section_scale: 50
 beam_schedule_size: 1.25 # the sdt schedule text is 2.0 mm high; 1.25 prints it at 2.5 mm
 
 # Sheet numbers: the first of each series
-sheets: {plans: S-201, columns: S-301, slabs: S-321, walls: S-331, steel: S-351, beams: S-401}
+sheets: {plans: S-201, columns: S-301, slabs: S-321, walls: S-331, steel: S-351, elevations: S-361, beams: S-401}
 
 # Notes in the panel of the plan and schedule sheets. {slab} is the slab thickness of the floor.
 plan_notes:
@@ -45,6 +46,13 @@ beam_notes:
 steel_notes:
   - "CONNECTIONS ARE NOT SHOWN: DESIGN THEM FOR THE END FORCES OF THE SCHEDULE (LRFD)."
   - "END FORCES ARE THE LARGEST OF EACH, NOT ALL AT ONE TIME. V2 AND M3: ALONG THE DEPTH AND ABOUT THE STRONG AXIS."
+  - "SEISMIC FRAMES: DESIGN THE CONNECTIONS FOR THE LARGER OF THE END FORCES AND THE SEISMIC CONNECTION FORCES (NSCP CHAPTER 5, PART 2A)."
+  - "A COLUMN BASE ALSO TAKES THE CONNECTION FORCES OF THE BRACES THAT MEET IT. THE MOMENT OF A BRACE MAY BE LEFT OUT WHERE THE GUSSET LETS IT ROTATE (NSCP 526.3.2)."
+elevation_notes:
+  - "THE FRAMES SHOWN ARE THE SEISMIC LOAD RESISTING SYSTEM (NSCP 518.1)."
+  - "A FILLED TRIANGLE IS A MOMENT CONNECTION. ITS FORCES ARE IN THE SEISMIC CONNECTION FORCES."
+  - "PROTECTED ZONES (NSCP 520.4): NO WELDED, BOLTED OR SHOT-IN ATTACHMENTS IN THE HINGE ZONES OF THE BEAMS OF A SPECIAL MOMENT FRAME, NOR IN THE CENTER QUARTER OF THE BRACES OF A SPECIAL BRACED FRAME AND ONE BRACE DEPTH FROM THEIR CONNECTIONS (NSCP 526.6)."
+  - "BRACE BOTH FLANGES OF THE BEAMS AS THE CALCULATION TAKES THEM."
 column_notes:
   - SEE THE TYPICAL COLUMN DETAILS FOR LAPS, HOOKS AND TIE SPACING AT THE JOINTS.
 

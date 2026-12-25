@@ -94,7 +94,7 @@ class Framing:
         out = []
         for node, s in self.nodes[name][1:-1]:
             u = self.direction(name, node)
-            others = [g for g in self.at[node] if g != name]
+            others = [g for g in self.at[node] if g != name and self.b.frames[g].kind != "brace"]     # a brace lies in the plane
             if self._fixed(node) or any(self.b.frames[g].kind == "column" or np.linalg.norm(
                     np.cross(u, self.direction(g, node))) >= ACROSS for g in others):
                 out.append(s)
@@ -109,7 +109,7 @@ class Framing:
         """The beam that only continues this one, with nothing else at the joint: the two are one beam in truth."""
         for end in (0, -1):
             node = self.nodes[name][end][0]
-            others = self.at[node] - {name}
+            others = {g for g in self.at[node] - {name} if self.b.frames[g].kind != "brace"}
             if self._fixed(node) or len(others) != 1:
                 continue
             g = next(iter(others))
@@ -172,8 +172,14 @@ class Framing:
         loaded = any(q.frame == f.name for q in self.b.line_loads)
         return Bracing(lengths[0], lengths[1], own, own, False, (False, False), tuple(K), loaded, notes)
 
+    # ---- braces ----
+    def brace(self, f) -> Bracing:
+        """Between its joints. Another brace that crosses it holds it in their plane, not out of it."""
+        inside = [0.0, *(s for _, s in self.nodes[f.name][1:-1]), f.length]
+        return Bracing(_widest(inside), f.length, [0.0, f.length], [0.0, f.length])
+
     def of(self, f, slab_holds: bool) -> Bracing:
-        return self.beam(f, slab_holds) if f.kind == "beam" else self.column(f)
+        return self.beam(f, slab_holds) if f.kind == "beam" else self.brace(f) if f.kind == "brace" else self.column(f)
 
 
 def _widest(places) -> float:

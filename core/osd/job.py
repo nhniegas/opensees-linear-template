@@ -126,6 +126,7 @@ class Job:
     def design_options(self) -> DesignOptions:
         given = self.yaml("design.yaml")
         given = _known(DesignOptions, {k: v for k, v in given.items() if k not in ("slabs", "walls")}, "design.yaml")
+        given["system"] = str(self.yaml("criteria.yaml").get("system", "C1"))     # which rules the steel frames follow
         base = DesignOptions()
         for k in ("beam_bars", "column_bars"):
             if k in given:
@@ -240,6 +241,8 @@ def open_items(run: Run) -> list[str]:
     from etabs_api.workflows.drift_check import failures
 
     out = [f"Wall {x}" for x in run.design.wall_design.failing] if run.design and run.design.wall_design else []
+    if run.design and getattr(run.design, "steel", None) is not None:
+        out += [f"Steel system: {x}" for x in run.design.steel.problems]
     if run.design and run.design.slabs:
         out += [f"Slab {d.mark or d.panel.areas[0]} at {d.panel.story} ({' '.join(d.panel.areas)}): "
                 + ("; ".join(d.flags) or "does not pass") for d in run.design.slabs.designs if not d.passed]

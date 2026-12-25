@@ -46,6 +46,8 @@ class Steel:
     E: float = 200000.0
     nu: float = 0.3
     weight: float = shapes.STEEL      # N/mm3
+    ry: float | None = None           # expected yield / Fy and tensile / Fu (NSCP Table 519-1); None: read from the
+    rt: float | None = None           # name of the steel and the shape (osd.steel.seismic.expected)
     steel = True
 
     @property
@@ -133,11 +135,11 @@ class SteelSection:
 
 @dataclass
 class Frame:
-    """A beam or column between two joints (x, y, z). ``story`` is the ETABS story:
-    the level of a beam, the level at the top of a column."""
+    """A beam, column or brace between two joints (x, y, z). ``story`` is the ETABS story:
+    the level of a beam, the level at the top of a column or brace."""
 
     name: str
-    kind: str                         # "beam" or "column"
+    kind: str                         # "beam", "column" or "brace"
     story: str
     i: tuple[float, float, float]
     j: tuple[float, float, float]
@@ -351,6 +353,23 @@ class Building:
             more.setdefault("release_i", "T M2 M3")
             more.setdefault("release_j", "M2 M3")
         return self._add(Frame(name, "beam", story, (x1, y1, z), (x2, y2, z), section, **more))
+
+    def brace(self, name: str, low, high, story: str, section: str, bottom: float | None = None, top: float | None = None,
+              pinned: bool = True, **more) -> Frame:
+        """A steel diagonal from the plan point ``low`` at the level below to ``high`` at the level of the story, or between
+        the elevations ``bottom`` and ``top``. Braces that cross are joined where they do, as in ETABS; not with ``joined=False``."""
+        (x1, y1), (x2, y2) = self.point(low), self.point(high)
+        z1, z2 = self.below(story) if bottom is None else bottom, self.level(story) if top is None else top
+        if not self.is_steel(section):
+            raise ValueError(f"{name}: a brace is of steel, {section!r} is not")
+        if math.dist((x1, y1), (x2, y2)) < 1.0 or z2 - z1 < 1.0:
+            raise ValueError(f"{name}: a brace runs up and across. Use column or beam")
+        more.setdefault("mods", {})
+        more.setdefault("rigid_zone", 0.0)
+        if pinned:
+            more.setdefault("release_i", "M2 M3")
+            more.setdefault("release_j", "M2 M3")
+        return self._add(Frame(name, "brace", story, (x1, y1, z1), (x2, y2, z2), section, **more))
 
     def curved_beam(self, name: str, start, end, story: str, section: str, through=None, radius: float | None = None,
                     side: str = "left", rise: float | None = None, joints=(), pinned: bool = False, **more) -> Frame:

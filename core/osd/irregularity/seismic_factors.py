@@ -25,7 +25,7 @@ def torsion_amplification(analysis) -> dict[str, dict[str, float]]:
 
 def redundancy(analysis, system: str = "C1", family: str = "") -> dict:
     """rho in X and Y (sdt ``Rho``) from the static cases with + eccentricity. ``system``: the
-    key of NSCP Table 208-11A in sdt ("C1": special concrete moment frame)."""
+    key of NSCP Table 208-11A or B in sdt ("C1": special concrete moment frame, "SC1": of steel)."""
     from etabs_api.workflows import seismic_factors as sf
     from etabs_api.workflows.concrete_quantities import FloorShell, footprint
 
@@ -49,8 +49,9 @@ def redundancy(analysis, system: str = "C1", family: str = "") -> dict:
         ends = [at_top.get((f.story, analysis.mesh.node(p))) for p in (f.i, f.j)]
         if f.kind == "beam" and all(ends):
             beams.setdefault(f.story, []).append(tuple(ends))
+    braces = {f.name: f for f in b.frames.values() if f.kind == "brace"}
     frame_of = np.array([e.frame for e in analysis.mesh.elements], dtype=object)[analysis.station_index]
-    rows = {n: np.flatnonzero(frame_of == n) for n in columns}
+    rows = {n: np.flatnonzero(frame_of == n) for n in (*columns, *braces)}
     length: dict[tuple[str, str], float] = {}
     for w in b.walls.values():
         key = (w.story, w.pier)
@@ -67,23 +68,29 @@ def redundancy(analysis, system: str = "C1", family: str = "") -> dict:
             v2, v3 = c.F[rows[name], 1], c.F[rows[name], 2]
             along = v2 * math.cos(t) - v3 * math.sin(t) if k == 0 else v2 * math.sin(t) + v3 * math.cos(t)
             shear[name] = float(np.abs(along).max())
+        level = {n: float(np.abs(c.F[rows[n], 0]).max()) * abs(f.j[k] - f.i[k]) / f.length for n, f in braces.items()}
         walls = {(cut.story, cut.pier): abs(float(w[1])) for cut, w in zip(analysis.piers, c.W)
                  if cut.location == "Bottom" and (abs(cut.axes[1][0]) > 0.7071) == (k == 0)}
         best = sf.Rho(direction, area=area)
         for story in checked:
-            level = next(x for x in stories.levels if x.name == story)
+            floor = next(x for x in stories.levels if x.name == story)
             carried = sum(v for n, v in shear.items() if columns[n].story == story) + \
-                sum(v for (at, _), v in walls.items() if at == story)
-            total = max(abs(stories.shear(case, level)[k]), carried)
+                sum(v for (at, _), v in walls.items() if at == story) + \
+                sum(v for n, v in level.items() if braces[n].story == story)
+            total = max(abs(stories.shear(case, floor)[k]), carried)
             joints = {n: columns[n].j[:2] for n in columns if columns[n].story == story}
             ratio, where = sf.story_ratio(shear, sf.frame_bays(joints, beams.get(story, []), k == 0), total)
             if ratio > best.r_max:
                 best.r_max, best.story, best.element = ratio, story, f"columns {where}"
+            for n, v in level.items():                   # 208.6.1: the level force in one brace
+                if braces[n].story == story and v / total > best.r_max:
+                    best.r_max, best.story, best.element = v / total, story, f"brace {n}"
             for (at, pier), v in walls.items():
                 ratio = sf.wall_ratio(v, length[at, pier], total) if at == story else 0.0
                 if ratio > best.r_max:
                     best.r_max, best.story, best.element = ratio, story, f"wall {pier}"
         best.rho, best.computed, best.notes, best.over_smrf = sf.rho_value(
-            best.r_max, area, SimpleNamespace(key=system, family=family), s.seismic.zone_factor)
+            best.r_max, area, SimpleNamespace(key="C1" if system == "SC1" else system,       # 1.25 for special moment frames of steel too
+                                               family=family), s.seismic.zone_factor)
         out[direction] = best
     return out

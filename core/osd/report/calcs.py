@@ -158,6 +158,7 @@ def _short(text) -> str:
 
 def steel_pdf(design, names: list[str], out: Path, building) -> Path:
     """Steel members, NSCP chapter 5."""
+    from osd.steel.seismic import NAMES
     from osd.steel.sheet import member_tables
     from utilities._calc_report import MemberReport, ReportTable, build_calc_report, number
 
@@ -174,7 +175,10 @@ def steel_pdf(design, names: list[str], out: Path, building) -> Path:
     information = [("Design code", "NSCP 2015 chapter 5 (AISC 360-10), LRFD"), ("Members reported", len(members)),
                    ("Values shown", "The governing combination and section of each check"),
                    ("Slab as a brace of the top flange", "Yes" if o.slab_braces_beams else "No"),
-                   ("Not covered", "Connections; seismic detailing of steel frames; notional loads (NSCP 503)")]
+                   ("Frames for the earthquake", " and ".join(NAMES[k] for k in s.frames if k) or "None of steel"),
+                   ("Stability", f"{s.stability.method} stiffness, notional loads, K = 1.0; second-order drift "
+                    f"{s.stability.ratio:.2f} of the first (NSCP 503, A-7)" if s.stability else "No steel columns"),
+                   ("Not covered", "Connections (their forces are given); collectors; column splices")]
     return _written(out, lambda path: build_calc_report(
         "Steel Member Calculations (NSCP 2015)", information, ["Member", "Shape", "Strength D/C", "Shear D/C", "Result"], members, path,
         "p{34mm}p{38mm}p{28mm}p{28mm}p{20mm}", command="osd report", member_pages=True))

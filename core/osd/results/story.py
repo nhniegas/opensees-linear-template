@@ -104,15 +104,16 @@ class StoryResults:
         return [(s.name, float(self.a.engine.node_mass[np.abs(z - s.top) < TOLERANCE].sum())) for s in self.levels]
 
     def axial(self, patterns: list[str]) -> dict[str, float]:
-        """Gravity load carried across the floor of each story by its columns and walls, N."""
+        """Gravity load carried across the floor of each story by its columns, braces and walls, N."""
         out = dict.fromkeys(self.order, 0.0)
         xyz, index, piers = self.a.mesh.xyz, self.a.station_index, self.a.piers
-        columns = {f.name for f in self.a.building.frames.values() if f.kind == "column"}
+        columns = {f.name for f in self.a.building.frames.values() if f.kind != "beam"}
         crossing: dict[str, tuple[list, list]] = {s.name: ([], []) for s in self.levels}
+        upright = np.array([abs(e.R[0, 2]) for e in self.a.mesh.elements])
         for row in np.flatnonzero(np.r_[True, np.diff(index) != 0]):
             e = self.a.mesh.elements[index[row]]
             if e.frame in columns:
-                low, high = xyz[e.ni][2], xyz[e.nj][2]
+                low, high = sorted((xyz[e.ni][2], xyz[e.nj][2]))
                 for s in self.levels:
                     if low < s.floor + TOLERANCE < high:
                         crossing[s.name][0].append(row)
@@ -124,7 +125,7 @@ class StoryResults:
         for name in patterns:
             c = self.a.case(name)
             for story, (rows, cuts) in crossing.items():
-                out[story] -= float(c.F[rows, 0].sum()) + (float(c.W[cuts, 0].sum()) if cuts else 0.0)
+                out[story] -= float((c.F[rows, 0] * upright[index[rows]]).sum()) + (float(c.W[cuts, 0].sum()) if cuts else 0.0)
         return {k: abs(v) for k, v in out.items()}
 
 

@@ -525,8 +525,10 @@ def _members(r: Report, c: _Content) -> None:
     if c.design is None:
         r.text("Members were not designed in this run.")
         return
-    r.text("Beams, columns and joints were designed from the OpenSees forces by the concrete modules of the structural design toolkit. "
-           + ("Seismic detailing is that of special moment frames, NSCP Section 418 (ACI Chapter 18). " if c.options.smrf else "")
+    concrete = any(len(t) for t in (c.beams, c.columns, c.walls))
+    r.text(("Beams, columns and joints of concrete were designed from the OpenSees forces by the concrete modules of the structural design "
+            "toolkit. " + ("Seismic detailing is that of special moment frames, NSCP Section 418 (ACI Chapter 18). " if c.options.smrf else "")
+            if concrete else "")
            + "D/C is demand over design strength.")
     status = []
     for name, t, ratios in (("Beams", c.beams, ("Flexure D/C", "Shear D/C")), ("Columns", c.columns, ("P-M D/C", "Shear D/C")),
@@ -587,7 +589,7 @@ def _members(r: Report, c: _Content) -> None:
     if len(c.steel):
         _steel(r, c)
     if c.loop is not None:
-        _loop(r, c.loop)
+        _loop(r, c.loop, 7 if len(c.steel) else 6)
     if c.calc_files:
         r.text("The full calculations of the governing members are in the companion files: " + ", ".join(p.name for p in c.calc_files) + ".")
 
@@ -601,18 +603,51 @@ def _steel(r: Report, c: _Content) -> None:
            + ("The slab is taken to hold the top flange of the beams under it. " if o.slab_braces_beams else
               "The slab is not counted as a brace: a beam is held where other members meet it. ")
            + f"Deflection limits L/{o.live_limit:g} under live load and L/{o.total_limit:g} in total: NSCP 512.3 leaves them to the engineer. "
-           "Connections are not designed: the workbook gives the forces at both ends of every member. Seismic detailing of steel frames "
-           "(NSCP Chapter 5, Part 2A; AISC 341) and the notional loads of NSCP 503 are not covered.")
+           "Connections are not designed: the workbook gives the forces at both ends of every member.")
+    _steel_frames(r, c.design.steel)
     r.text("Governing member of each shape.", after=3, keep=True)
-    t = _worst(c.steel, ["Kind", "Shape", "Steel"], ["Strength D/C", "Shear D/C", "Deflection ratio"])
+    t = _worst(c.steel, ["Kind", "Shape", "Steel"], ["Strength D/C", "Shear D/C", "Deflection ratio", "Seismic ratio"])
     t = t[["Member", "Kind", "Story", "Shape", "Steel", "Pu (kN)", "Mu3 (kN-m)", "Mu2 (kN-m)", "Strength D/C", "Shear D/C",
-           "Deflection ratio", "Passes"]].rename(columns={"Deflection ratio": "Defl.", "Passes": "Result"})
-    r.table(list(t.columns), _cells(t), [11, 8, 7, 14, 8, 8, 9, 9, 8, 7, 7, 7], "Governing steel members", right=(5, 6, 7, 8, 9, 10))
+           "Deflection ratio", "Seismic ratio", "Passes"]].rename(columns={"Deflection ratio": "Defl.", "Seismic ratio": "Seismic",
+                                                                          "Passes": "Result"})
+    r.table(list(t.columns), _cells(t, {"Pu (kN)": 0, "Mu3 (kN-m)": 0, "Mu2 (kN-m)": 0}), [11, 9, 6, 14, 7, 7, 7, 7, 10, 7, 6, 9, 7], "Governing steel members", right=(5, 6, 7, 8, 9, 10, 11))
     top = c.steel.sort_values("Strength D/C", ascending=False).iloc[0]["Member"]
     r.text(f"Calculation of {top}, the most stressed one.", after=3, keep=True)
     for table in member_tables(c.design.steel, top, c.building):
         wide = [100] if len(table.header) == 1 else [38, 62] if len(table.header) == 2 else [34, *[66 / (len(table.header) - 1)] * (len(table.header) - 1)]
         r.table(table.header, [[str(v) for v in row] for row in table.rows], wide, f"{top}: {table.title}", note=table.note)
+
+
+def _steel_frames(r: Report, s) -> None:
+    """The system, the stability and the joints of the steel frames that carry the earthquake."""
+    from osd.steel.seismic import NAMES
+
+    if s.stability is not None:
+        q = s.stability
+        r.text(f"Stability (NSCP 503): the second-order drift is at most {q.ratio:.2f} times the first-order one. " + (
+            "The forces of the steel members come from a direct analysis with 0.8 EI and 0.8 EA and notional loads of 0.003 of the gravity "
+            "load (NSCP A-7)." if q.method == "direct" else
+            "The members are checked with their full stiffness, K = 1.0, and notional loads of 0.002 of the gravity load in the "
+            "combinations of gravity alone (NSCP 503.2.2.1)."))
+    for note in s.notes:
+        r.text(note[0].upper() + note[1:] + ".")
+    if not any(s.frames):
+        return
+    r.text("Steel frames for the earthquake: " + " and ".join(NAMES[k] for k in s.frames if k) + f", overstrength factor {s.omega0:g}. They "
+           "follow NSCP Chapter 5, Part 2A (AISC 341-05): grade of steel, width-thickness, bracing, slenderness of braces, columns and beams "
+           "with overstrength, strong column and weak beam. Collectors, column splices and the connections themselves are not covered.")
+    def table(t, keys, title, wide, right, rename=None):
+        t = t[keys].astype(object).where(t[keys].notna(), "-").rename(columns=rename or {})
+        r.table(list(t.columns), [[str(v) for v in row] for row in t.to_numpy()], wide, title, right=right)
+    if s.joints is not None and len(s.joints):
+        t = s.joints.sort_values("Column / beam", kind="stable").groupby(["Section", "Beams along", "Column status"], sort=False).head(1)
+        table(t, ["Column", "Story", "Section", "Beams along", "Sum Mpc (kN-m)", "Sum Mpb (kN-m)", "Column / beam", "Column status", "Panel ratio",
+                  "Doubler plates (mm, total)", "Continuity plates"], "Governing moment connections of each column section",
+              [10, 7, 14, 7, 9, 9, 8, 10, 7, 9, 10], (4, 5, 6, 8, 9), {"Beams along": "Along", "Doubler plates (mm, total)": "Doubler (mm)",
+                                                                       "Continuity plates": "Continuity plates"})
+    if s.lines is not None and len(s.lines):
+        table(s.lines, ["Story", "Direction", "Braces", "Horizontal force (kN)", "In tension (%)", "In tension, other way (%)", "Status"],
+              "Lines of bracing under the static seismic load (NSCP 526.2.3)", [8, 9, 34, 14, 11, 12, 12], (3, 4, 5))
 
 
 def _worst(t: pd.DataFrame, by: list[str], ratios: list[str]) -> pd.DataFrame:
@@ -707,10 +742,10 @@ def _hand_joint(r: Report, c: _Content) -> None:
         ["Ratio", f"{vj:,.1f} / {vn:,.1f} = {vj / vn:.2f}", _n(v["Joint_Shear_Utilization"], 2), ""]])
 
 
-def _loop(r: Report, loop) -> None:
+def _loop(r: Report, loop, number: int = 6) -> None:
     get = loop.get if isinstance(loop, dict) else lambda k, d=None: getattr(loop, k, d)
     changes, failing = get("changes") or [], get("failing") or {}
-    r.heading(2, "D6  Sizes changed by the design loop")
+    r.heading(2, f"D{number}  Sizes changed by the design loop")
     r.text(f"The loop ended as **{get('status')}** after {get('iterations')} iterations, with {_count(len(changes), 'change')} of size"
            + (f" and {_count(len(failing), 'member')} still failing." if failing else ".")
            + " The analysis and design in this report are those of the sizes they were run with.")

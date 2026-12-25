@@ -80,7 +80,7 @@ def write_views(analysis, design=None, folder="output/views", options=None, floo
     if gravity:
         for force in ("M3", "V2", "P"):
             high, low = results.combined(a, gravity, "F")
-            s = scene.force_scene(a, name, force, envelope=(high, low), kinds=("column",) if force == "P" else (
+            s = scene.force_scene(a, name, force, envelope=(high, low), kinds=("column", "brace") if force == "P" else (
                 "beam", "column"))
             s.title = f"{force}, {name}"
             picture("Forces", f"{force} gravity.png", s.title, s)

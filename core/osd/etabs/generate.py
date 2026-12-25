@@ -170,6 +170,8 @@ def _frames(model, b, frames, offsets) -> None:
             at_i, at_j = offsets[f.name][0] - start, offsets[f.name][1] - (f.length - start - long)
             faces = [min(max(v, 0.0), long - 2.0) for v in (at_i, at_j)][::way]
             _ok(api.SetEndLengthOffset(name, False, *faces, f.rigid_zone), f"{name} end offsets")
+        elif f.kind == "brace":          # from joint to joint
+            _ok(api.SetEndLengthOffset(name, False, 0.0, 0.0, 0.0), f"{name} end offsets")
         else:
             _ok(api.SetEndLengthOffset(name, True, 0.0, 0.0, f.rigid_zone), f"{name} end offsets")
         _ok(api.SetInsertionPoint(name, f.cardinal, False, False, [0.0] * 3, [0.0] * 3), f"{name} insertion point")

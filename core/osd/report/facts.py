@@ -395,9 +395,9 @@ def steel(design) -> pd.DataFrame:
         why = [f"{p.split(':')[0].capitalize()} (NSCP {p.split('(NSCP ')[-1]}" for p in c.problems]
         out.append([row["UniqueName"], row["Kind"].capitalize(), row["Story"], row["Shape"], row["Steel"], row["Length (mm)"] / 1e3,
                     row["KLy (mm)"] / 1e3, row["Pu (kN)"], row["Mu3 (kN-m)"], row["Mu2 (kN-m)"], row["Strength ratio"], row["Shear ratio"],
-                    row["Deflection ratio"], row["Governed by"], row["Combination"], SPLIT.join(why) or "OK", c.passed])
+                    row["Deflection ratio"], row["Seismic ratio"], row["Governed by"], row["Combination"], SPLIT.join(why) or "OK", c.passed])
     return pd.DataFrame(out, columns=["Member", "Kind", "Story", "Shape", "Steel", "Length (m)", "KLy (m)", "Pu (kN)", "Mu3 (kN-m)", "Mu2 (kN-m)",
-                                      "Strength D/C", "Shear D/C", "Deflection ratio", "Governed by", "Combination", "Status", "Passes"])
+                                      "Strength D/C", "Shear D/C", "Deflection ratio", "Seismic ratio", "Governed by", "Combination", "Status", "Passes"])
 
 
 def walls(design) -> pd.DataFrame:
@@ -445,12 +445,14 @@ def attention(beam_table, column_table, joint_table, irregularity=None, drift_re
                     by_reason[reason].append(row)
         for reason, rows in by_reason.items():
             low = reason.lower()
-            ratio = ("Joint shear D/C" if kind == "Joints" else "Shear D/C" if "shear" in low else
+            ratio = ("Joint shear D/C" if kind == "Joints" else "Seismic ratio" if kind == "Steel members" and "AISC 341" in reason else "Shear D/C" if "shear" in low else
                      "Strength D/C" if kind == "Steel members" and "deflection" not in low else
                      {"Beams": "Flexure D/C", "Columns": "P-M D/C"}.get(kind) if "flex" in low or "p-m" in low else None)
             worst = max((r[ratio] for r in rows if r.get(ratio) == r.get(ratio)), default=None) if ratio else None
             out.append(Attention("FAIL", f"{kind} ({len(rows)})", ", ".join(str(r[names]) for r in rows), reason,
                                  worst if worst is not None and worst > 1.0 else None))
+    if getattr(design, "steel", None) is not None:
+        out += [Attention("FAIL", "Steel system", "whole building", x) for x in design.steel.problems]
     out += panel_failures(design)
     if drift_report is not None:
         for level, findings, _ in drift_report.levels:
