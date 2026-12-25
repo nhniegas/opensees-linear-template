@@ -46,14 +46,17 @@ walls:
   decides: displacement     # boundary elements: displacement (418.10.6.2) or stress (418.10.6.3)
 
 # Steel members: the sections they may take, by kind, e.g. [W14X48, W14X90, HSS10X10X1/2]. The lightest one that
-# passes is taken, of the same family (W, box, round), in the steel the member has. An empty list: the sizes stay.
-# girders: beams that frame into a column. groups: member names (* for any text) that take one size,
+# passes is taken, of the same family (W, box, round, L, 2L, C), in the steel the member has. An empty list: the sizes stay.
+# girders: beams that frame into a column. chords, webs: of trusses, e.g. [2L_65X65X6X10, 2L_75X75X6X10, 2L_90X90X8X10]; each
+# chord, the diagonals and the posts of a truss take one size each, unless groups says otherwise. groups: member names (* for any text) that take one size,
 # e.g. {roof beams: [RDB*], edge columns: ["*-C1", "*-C2"]}.
 steel:
   columns: []
   girders: []
   beams: []
   braces: []
+  chords: []
+  webs: []
   groups: {}
   rounds: 4                 # steel and concrete by turns, at most
 

@@ -47,9 +47,9 @@ def redundancy(analysis, system: str = "C1", family: str = "") -> dict:
     beams: dict[str, list[tuple[str, str]]] = {}
     for f in b.frames.values():
         ends = [at_top.get((f.story, analysis.mesh.node(p))) for p in (f.i, f.j)]
-        if f.kind == "beam" and all(ends):
+        if f.kind == "beam" and not f.truss and all(ends):
             beams.setdefault(f.story, []).append(tuple(ends))
-    braces = {f.name: f for f in b.frames.values() if f.kind == "brace"}
+    braces = {f.name: f for f in b.frames.values() if f.kind == "brace" and not f.truss}
     frame_of = np.array([e.frame for e in analysis.mesh.elements], dtype=object)[analysis.station_index]
     rows = {n: np.flatnonzero(frame_of == n) for n in (*columns, *braces)}
     length: dict[tuple[str, str], float] = {}

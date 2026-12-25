@@ -56,7 +56,7 @@ def expected(material, s: Shape) -> tuple[float, float]:
     """(Ry, Rt): given with the material, or from the name of the steel and the way the shape is made."""
     if material.ry and material.rt:
         return float(material.ry), float(material.rt)
-    table = TUBES if s.kind != "I" else SHAPES if s.rolled else PLATES
+    table = TUBES if s.kind in ("box", "round") else SHAPES if s.rolled else PLATES
     for pattern, ry, rt in table:
         if re.search(pattern, material.name.upper()):
             return float(material.ry or ry), float(material.rt or rt)
@@ -73,7 +73,9 @@ def seismic_limits(s: Shape, Fy: float, use: str, Ca: float = 0.0, relaxed: bool
         return [("wall", s.d / s.tw, 0.044 * E / Fy)]          # NSCP prints 0.044 (E/Fy)^0.5, which no pipe meets: read as 0.044 E/Fy
     if s.kind == "box":
         return [("flange", s.b / s.tf, 0.64 * r), ("web", s.h / s.tw, 0.64 * r)]
-    flange = ("flange", s.bf / (2 * s.tf), (0.38 if relaxed else 0.30) * r)
+    if s.kind in ("L", "2L"):
+        return [("leg", max(s.d, s.b) / s.tf, 0.30 * r)]
+    flange = ("flange", nscp.outstand(s), (0.38 if relaxed else 0.30) * r)
     if use == "beam":
         return [flange, ("web", s.h / s.tw, 2.45 * r)]
     if relaxed:
@@ -205,7 +207,7 @@ def member_checks(role: Role, d, s: Shape, steel, options, long: dict, squash, p
         out["elements"], out["Ca"] = parts, Ca
 
     if role.part == "brace":
-        _brace(role, s, Fy, Ry, Rt, options, squash, worst, notes, out)
+        _brace(role, s, Fy, Ry, Rt, options.net(d.name, d.kind, s), squash, worst, notes, out)
     if role.part == "column":
         _column(role, d, s, Fy, squash, pull, worst, out)
     if role.part == "beam" and role.moment:
@@ -217,7 +219,7 @@ def member_checks(role: Role, d, s: Shape, steel, options, long: dict, squash, p
     return out
 
 
-def _brace(role, s, Fy, Ry, Rt, options, squash, worst, notes, out) -> None:
+def _brace(role, s, Fy, Ry, Rt, net, squash, worst, notes, out) -> None:
     slender, limit = squash.notes.get("KLr", 0.0), 4.0 * math.sqrt(E / Fy)
     if role.braced == "SCBF":
         worst["Brace slenderness"] = (slender / limit, f"KL/r {slender:.0f}, limit {limit:.0f}", 0.0, "526.2.1 (AISC 341 13.2a)")
@@ -228,10 +230,10 @@ def _brace(role, s, Fy, Ry, Rt, options, squash, worst, notes, out) -> None:
                                                         "526.2.3 (AISC 341 13.2c)")
         notes.append(role.one_way)
     out["yield"], out["net"] = Ry * Fy * s.A, None
-    if role.braced == "SCBF" and options.net_area < 1.0:
+    if role.braced == "SCBF" and net < 1.0:
         # 526.2.2 where the net area is less than the gross one: the ends are reinforced, a larger brace does not help
         out["net"] = Ry * Fy * s.A / (0.75 * Rt * out["Fu"])
-        notes.append("net section less than the gross one: reinforce the slotted ends for Ry Fy Ag (NSCP 526.2.2 (AISC 341 13.2b))")
+        notes.append("net section less than the gross one: reinforce the ends for Ry Fy Ag (NSCP 526.2.2 (AISC 341 13.2b))")
 
 
 def _column(role, d, s, Fy, squash, pull, worst, out) -> None:

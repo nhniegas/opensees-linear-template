@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from osd.drawings import elevations, plans, plot, schedules
+from osd.drawings import elevations, plans, plot, schedules, trusses
 from osd.drawings.office import Office, find_office
 from osd.drawings.sheets import CONTENT, Sheet, finish, make_sheet, sheet_problems
 
@@ -162,6 +162,14 @@ def _numbered(first: str, n: int) -> str:
     return f"{match.group(1)}{int(match.group(2)) + n:0{len(match.group(2))}d}"
 
 
+def _run(names: list[str]) -> str:
+    """Names in a note: the first and the last of many."""
+    from utilities.ordering import natural_key
+
+    names = sorted(names, key=natural_key)
+    return ", ".join(names) if len(names) <= 6 else f"{names[0]} TO {names[-1]}"
+
+
 def _sheets(building, design, o: dict, work: Path, clouded: set) -> list[Sheet]:
     from etabs_api.workflows.framing_plans import extent
     from ezdxf import bbox, readfile
@@ -189,8 +197,13 @@ def _sheets(building, design, o: dict, work: Path, clouded: set) -> list[Sheet]:
             pad = 3.0 * scale
             window = (size.extmin.x - pad, size.extmin.y - 12.0 * scale, size.extmax.x + pad, size.extmax.y + pad)
             notes = [q.replace("{slab}", plans.slab_note(building, floor.story)) for q in o["plan_notes"]]
-            if any(f.kind == "brace" and f.story == floor.story for f in building.frames.values()):
-                notes.append("A SINGLE HIDDEN LINE BESIDE A BEAM: BRACES BELOW THE FLOOR. SEE THE STEEL FRAME ELEVATIONS.")
+            if any(f.kind == "brace" and f.story == floor.story and not f.truss for f in building.frames.values()):
+                frames = getattr(getattr(design, "steel", None), "frames", None)
+                notes.append("A SINGLE HIDDEN LINE: BRACES BELOW THE FLOOR, OR IN THE PLANE OF THE ROOF." + (
+                    " SEE THE STEEL FRAME ELEVATIONS." if o["steel_elevations"] and any(frames or ()) else ""))
+            own = [t.name for t in building.trusses.values() if t.story == floor.story]
+            if own:
+                notes.append(f"TRUSS{'ES' if len(own) > 1 else ''} {_run(own)}: SEE THE TRUSS ELEVATIONS.")
             out.append(Sheet(_numbered(o["sheets"]["plans"], n), f"{floor.story} FRAMING PLAN", file, scale, window,
                              where, notes, floor.story, floor.elevation))
 
@@ -220,6 +233,8 @@ def _sheets(building, design, o: dict, work: Path, clouded: set) -> list[Sheet]:
             add(schedules.steel_pages(steel, building, work, room, chosen), "steel", o["steel_notes"])
         if o["steel_elevations"] and steel is not None and any(steel.frames):
             add(elevations.elevation_pages(steel, building, work, room), "elevations", o["elevation_notes"])
+        if o["truss_elevations"] and steel is not None and building.trusses:
+            add(trusses.truss_pages(steel, building, work, room, chosen), "trusses", o["truss_notes"])
         if o["beam_schedule"] and beams is not None and len(beams):
             add(schedules.beam_pages(beams, work, room, float(o["beam_schedule_size"]), order), "beams",
                 o["beam_notes"])

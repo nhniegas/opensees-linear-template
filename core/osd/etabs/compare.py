@@ -37,6 +37,8 @@ def force_table(a) -> pd.DataFrame:
     out = []
     for c in a.cases:
         F = c.F.copy()
+        for rows in a.floor_chords:                        # ETABS has no axial force in what lies in a rigid floor
+            F[rows, 0] = 0.0
         for k, turn in back.items():
             # an absolute (spectrum) result cannot be turned back: those rows are left out
             F[first[k]:first[k + 1]] = (np.einsum("sij,sj->si", turn, F[first[k]:first[k + 1]]) if c.kind == "LinStatic" else np.nan)

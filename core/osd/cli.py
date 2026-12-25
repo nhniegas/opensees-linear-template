@@ -85,7 +85,7 @@ def failing(run) -> list[str]:
                    for c in checks if c in rows for v in rows[c].astype(str).unique() if v.startswith("FAIL")}
             out.append(f"{kind[:-1]} {name} {item['section']}: " + "; ".join(sorted(why)))
     if d.steel is not None:
-        out += [f"steel {d.steel.demands[n].kind} {n} {d.steel.demands[n].section}: {why}" for n, why in d.steel.failing.items()]
+        out += [f"steel {run.analysis.building.frames[n].called} {n} {d.steel.demands[n].section}: {why}" for n, why in d.steel.failing.items()]
     return out
 
 

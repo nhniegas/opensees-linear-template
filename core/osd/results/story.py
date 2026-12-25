@@ -91,7 +91,11 @@ class StoryResults:
 
     def shear(self, case: str, story: StoryLevel) -> np.ndarray:
         """(X, Y) force applied at and above the story."""
-        return self.a.case(case).floor_forces[self.floor_z >= story.top - TOLERANCE, :2].sum(axis=0)
+        out = self.a.case(case).floor_forces[self.floor_z >= story.top - TOLERANCE, :2].sum(axis=0)
+        force = self.a.statics.get(case)
+        if force is not None and len(self.a.loose):                  # joints on no floor: a roof of trusses, a ring beam
+            out["XY".index(force.direction)] += force.loose[self.a.engine.xyz[self.a.loose, 2] >= story.top - TOLERANCE].sum()
+        return out
 
     def stiffness(self) -> list[tuple]:
         """(story, case, direction, story shear / average drift), N/mm."""
@@ -107,7 +111,7 @@ class StoryResults:
         """Gravity load carried across the floor of each story by its columns, braces and walls, N."""
         out = dict.fromkeys(self.order, 0.0)
         xyz, index, piers = self.a.mesh.xyz, self.a.station_index, self.a.piers
-        columns = {f.name for f in self.a.building.frames.values() if f.kind != "beam"}
+        columns = {f.name for f in self.a.building.frames.values() if f.kind != "beam" and not f.truss}
         crossing: dict[str, tuple[list, list]] = {s.name: ([], []) for s in self.levels}
         upright = np.array([abs(e.R[0, 2]) for e in self.a.mesh.elements])
         for row in np.flatnonzero(np.r_[True, np.diff(index) != 0]):

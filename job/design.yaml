@@ -28,9 +28,14 @@ steel:
   live_limit: 360             # HOLD - deflection under live load, L / this. NSCP 512.3 gives no numbers: the engineer's
   total_limit: 240            # HOLD - under dead and live load, L / this
   net_area: 1.0               # effective net area / gross area at the connections (NSCP 504.3)
+  net_area_angles: 0.60       # HOLD - the same of truss webs and braces of angles and channels, held by a part of them. 0.60 is the
+                              #   least shear lag factor of NSCP 504.3.3, for a welded end; with bolts multiply it by An / Ag
+  connectors: welded          # between the two angles of a pair: welded (or pretensioned bolts), or snug (NSCP 505.6)
   target_ratio: 1.0           # largest strength ratio
-  members: {}                 # unbraced lengths other than those read from the model, by member or pattern of names, e.g.
+  members: {}                 # what differs from the model or from the values here, by member or pattern of names, e.g.
                               #   2F-C1: {Kx: 1.2, Ky: 1.0, Lx: 4000, Ly: 4000}, "2FGX-*": {Lb: 2000, Cb: 1.0}   (mm)
+                              #   "T1-D*": {leg: short, net_area: 0.75}   one angle: the leg connected (long, short, centroid; NSCP 505.5)
+                              #   T1-TC: {Ly: 1500, stitches: 2}          connectors of a pair of angles between two joints
   # Steel frames that carry the earthquake (NSCP Chapter 5, Part 2A; AISC 341)
   moment_frames: auto         # HOLD - SMRF, OMRF or none; auto: those of the system in criteria.yaml
   braced_frames: auto         # HOLD - SCBF, OCBF or none

@@ -277,7 +277,7 @@ def _basis(r: Report, c: _Content, views) -> None:
     r.heading(2, "A3  Materials")
     used = defaultdict(set)
     for f in b.frames.values():
-        used[b.sections[f.section].material].add(f.kind + "s")
+        used[b.sections[f.section].material].add(f.called + "s")
     for w in b.walls.values():
         used[w.material].add("walls")
     for x in b.slabs.values():

@@ -129,7 +129,7 @@ def _outline(ax, b, story) -> None:
 
 
 def _floor(b, story):
-    beams = [f for f in b.frames.values() if f.story == story and f.kind == "beam"]
+    beams = [f for f in b.frames.values() if f.story == story and f.kind == "beam" and f.part != "bottom"]      # of a truss the top chord
     columns = [f for f in b.frames.values() if f.story == story and f.kind == "column"]
     if not beams and not columns:
         raise ValueError(f"No members at {story!r}. Stories: {', '.join(s.name for s in b.stories)}")

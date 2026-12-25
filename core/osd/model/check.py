@@ -103,11 +103,49 @@ def _steel(b: Building, mesh) -> list[tuple[str, str]]:
                             f"{', ...' if len(mixed) > 5 else ''}): NSCP Part 2A has no rules for it, and none are checked. "
                             "Beams that carry gravity only: pinned=True"))
     for f in own:
-        if f.kind == "brace":
+        if f.kind == "brace" and not f.truss:
             for end in (0, -1):
                 node = framing.nodes[f.name][end][0]
                 if len(framing.at[node]) == 1 and node not in mesh.supports and node not in framing.walls:
                     out.append(("FAIL", f"brace {f.name} meets nothing at its {'top' if end else 'foot'}"))
+    return out
+
+
+def _trusses(b: Building, mesh) -> list[tuple[str, str]]:
+    from types import SimpleNamespace
+
+    from osd.steel.framing import Framing
+
+    if not b.trusses:
+        return []
+    framing, out = Framing(SimpleNamespace(building=b, mesh=mesh)), []
+    levels = {round(b.level(s)) for s in b.diaphragms}
+    for t in b.trusses.values():
+        own = set(t.names)
+        for k, p in enumerate(t.ends):
+            node = mesh.node(p)
+            if node not in mesh.supports and node not in framing.walls and not framing.at[node] - own:
+                out.append(("FAIL", f"truss {t.name} bears on nothing at its {'end' if k else 'start'}"))
+        for part in ("top", "bottom"):
+            line = [b.frames[n] for n in t.members.get(part, ())]
+            if not line:
+                continue
+            if all(f.level and round(f.i[2]) in levels for f in line):
+                out.append(("WARN", f"the {part} chord of truss {t.name} is in a rigid floor, which takes its axial force in the analysis: "
+                                    "it is worked out from the webs instead (ETABS reports none)"))
+            ends = {framing.nodes[line[0].name][0][0], framing.nodes[line[-1].name][-1][0]}
+            if not any(n not in ends and framing._holds_chord(n, framing.direction(f.name, n), t.name)
+                       for f in line for n, _ in framing.nodes[f.name]):
+                slab = part == "top" and all(framing.under_slab(f) for f in line)
+                out.append(("WARN", f"no member holds the {part} chord of truss {t.name} sideways between its ends: it is checked with its "
+                                    "whole length unbraced. " + ("If the slab holds it, set slab_braces_beams in design.yaml, or give Ly"
+                                                                 if slab else "Add its bracing, or give Ly in design.yaml")))
+            webs = {mesh.node(p) for n in t.names if not b.frames[n].chord for p in (b.frames[n].i, b.frames[n].j)}
+            for f in line:
+                bent = {g for n, _ in framing.nodes[f.name][1:-1] if n not in webs for g in framing.at[n] - own}
+                if bent:
+                    out.append(("WARN", f"{', '.join(sorted(bent)[:5])} meet{'s' if len(bent) == 1 else ''} chord {f.name} between its joints: "
+                                        "the chord is bent there"))
     return out
 
 
@@ -151,6 +189,7 @@ def check_model(b: Building) -> list[tuple[str, str]]:
         if f.curved == "plan" and (f.release_i or f.release_j):
             out.append(("FAIL", f"curved beam {f.name} turns over about the line of its ends: no released ends"))
     out += _steel(b, mesh)
+    out += _trusses(b, mesh)
     if not held:
         out.append(("FAIL", "the model has no supports"))
     for s in b.stories:

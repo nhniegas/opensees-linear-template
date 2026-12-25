@@ -87,7 +87,7 @@ def check_drift(analysis, options: DriftOptions, design: DesignOptions, log=lamb
     b = analysis.building
     effective = {(f.kind, f.mods.get("I33", b.default_mods.get(f.kind, {}).get("I33", 1.0)))
                  for f in b.frames.values() if not b.sections[f.section].steel}
-    effective |= {(f"steel {f.kind}", f.mods.get("I33", 1.0)) for f in b.frames.values() if b.sections[f.section].steel}
+    effective |= {(f"steel {f.kind}", f.mods.get("I33", 1.0)) for f in b.frames.values() if b.sections[f.section].steel and not f.truss}
     report.modelled = ", ".join(f"{kind}s I {value:g}" for kind, value in sorted(effective))
     report.modifiers = [mc.Finding("Modifiers", mc.INFO, f"Effective I as modelled: {report.modelled}",
                                    "NSCP 208.6.2 item 1, 406.6.3.1.1")]

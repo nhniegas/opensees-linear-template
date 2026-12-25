@@ -32,12 +32,14 @@ class Frames:
         self.a, self.b, self.framing, self.kinds = analysis, analysis.building, framing, kinds
         b = self.b
         self.steel = {f.name for f in b.frames.values() if b.sections[f.section].steel}
-        self.braces = [f for f in b.frames.values() if f.kind == "brace"]
+        between = [f for f in b.frames.values() if f.kind == "brace" and not f.truss]
+        self.roof = {f.name for f in between if self._of_trusses(f)}
+        self.braces = [f for f in between if f.name not in self.roof]
         self.notes: list[str] = []
         # beam -> its ends (0, 1) that are welded to a steel column, with a column there
         self.welded: dict[str, dict[int, list[str]]] = {}
         for f in b.frames.values():
-            if f.kind == "beam" and f.name in self.steel and not f.path:
+            if f.kind == "beam" and f.name in self.steel and not f.path and not f.truss:
                 ends = {}
                 for end, release in enumerate((f.release_i, f.release_j)):
                     node = framing.nodes[f.name][-end][0] if end else framing.nodes[f.name][0][0]
@@ -60,14 +62,22 @@ class Frames:
                 for end, node in ((0, framing.nodes[f.name][0][0]), (1, framing.nodes[f.name][-1][0])):
                     for g in framing.at[node]:
                         other = b.frames[g]
-                        if g in self.steel and (other.kind == "column" or other.kind == "beam" and self._in_plane(f, other)):
+                        if g in self.steel and not other.truss and (other.kind == "column" or other.kind == "beam" and self._in_plane(f, other)):
                             self._role(g, other.kind).braced = braced
         if self.welded and not moment:
             self.notes.append(f"{len(self.welded)} steel beams are welded to steel columns, and design.yaml names no steel moment frame: "
                               "these frames are checked without the rules of NSCP Part 2A")
+        if braced and self.roof:
+            self.notes.append(f"{len(self.roof)} braces join trusses to each other, in a roof or across it: they are checked without the rules "
+                              "of the braced frames")
         if self.braces and not braced:
             self.notes.append("the braces are checked without the rules of NSCP Part 2A: no steel braced frame in design.yaml or criteria.yaml")
         self.meets = self._chevrons() if self.braces else {}
+
+    def _of_trusses(self, f) -> bool:
+        """Bracing of a roof or between trusses: both ends at joints of trusses."""
+        ends = self.framing.nodes[f.name]
+        return all(any(self.b.frames[g].truss for g in self.framing.at[node]) for node in (ends[0][0], ends[-1][0]))
 
     def _role(self, name: str, part: str) -> Role:
         return self.roles.setdefault(name, Role(part=part))
@@ -82,7 +92,7 @@ class Frames:
         out = []
         for g in self.framing.at[node]:
             f = self.b.frames[g]
-            if f.kind == "brace":
+            if f.kind == "brace" and not f.truss and g not in self.roof:
                 ends = self.framing.nodes[g]
                 if node == ends[0][0]:
                     out.append((f, 1))
@@ -94,7 +104,7 @@ class Frames:
         """Beam -> (node, distance) of the places between its columns where braces meet it. K-bracing is named."""
         out = defaultdict(list)
         for f in self.b.frames.values():
-            if f.kind == "brace":
+            if f.kind == "brace" or f.truss:
                 continue
             for node, s in self.framing.nodes[f.name][1:-1]:
                 own = self.braces_at(node)
@@ -136,7 +146,7 @@ class Frames:
         side where the braces meet it between its columns."""
         out = {}
         for f in self.b.frames.values():
-            if f.kind != "beam" or f.name not in self.steel or not self.braces:
+            if f.kind != "beam" or f.name not in self.steel or not self.braces or f.truss:
                 continue
             u, best = horizontal(f), None
             last = len(self.framing.nodes[f.name]) - 1

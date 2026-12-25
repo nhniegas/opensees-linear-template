@@ -120,7 +120,7 @@ def steel_weight(b: Building) -> dict[str, float]:
     for f in b.frames.values():
         s = b.sections[f.section]
         if s.steel:
-            out[f.kind] = out.get(f.kind, 0.0) + s.line_weight(b.materials[s.material]) * f.length / 9.80665e3
+            out[f.called] = out.get(f.called, 0.0) + s.line_weight(b.materials[s.material]) * f.length / 9.80665e3
     return out
 
 

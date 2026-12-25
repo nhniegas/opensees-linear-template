@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from osd.model import curve
+from osd.model.truss import Truss, layout
 from osd.steel import shapes
 
 G = 9806.65          # mm/s2, the value ETABS uses for mass from weight
@@ -152,6 +153,17 @@ class Frame:
     cardinal: int = 10                # 8 = top centre; stiffness is not transformed
     joined: bool = True               # False: joined to others at its two ends only, whatever crosses it
     path: list[tuple[float, float, float]] = field(default_factory=list)   # the joints of a curve between i and j
+    truss: str = ""                   # the truss it belongs to, and as what: top, bottom (chords), web or post
+    part: str = ""
+
+    @property
+    def called(self) -> str:
+        """What it is called in tables: beam, column, brace, truss chord or truss web."""
+        return self.kind if not self.truss else "truss chord" if self.chord else "truss web"
+
+    @property
+    def chord(self) -> bool:
+        return self.part in ("top", "bottom")
 
     @property
     def points(self) -> list[tuple[float, float, float]]:
@@ -266,6 +278,7 @@ class Building:
         self.frames: dict[str, Frame] = {}
         self.walls: dict[str, Wall] = {}
         self.slabs: dict[str, Slab] = {}
+        self.trusses: dict[str, Truss] = {}
         self.line_loads: list[LineLoad] = []
         self.point_loads: list[PointLoad] = []
         self.supports: dict[tuple[float, float, float], str] = {}
@@ -345,14 +358,83 @@ class Building:
         return self._add(Frame(name, "column", story,
                                (x, y, self.below(story) if bottom is None else bottom), (x, y, z), section, **more))
 
-    def beam(self, name: str, start, end, story: str, section: str, pinned: bool = False, **more) -> Frame:
+    def beam(self, name: str, start, end, story: str, section: str, pinned: bool = False, elevation=None, **more) -> Frame:
+        """``elevation``: of the beam, or of its two ends, when it is not at the level of the story (purlins on a roof truss)."""
         (x1, y1), (x2, y2), z = self.point(start), self.point(end), self.level(story)
+        z1, z2 = elevation if isinstance(elevation, (tuple, list)) else (z if elevation is None else elevation,) * 2
         more.setdefault("mods", self._mods("beam", section))
         more.setdefault("cardinal", 8)
         if pinned:
             more.setdefault("release_i", "T M2 M3")
             more.setdefault("release_j", "M2 M3")
-        return self._add(Frame(name, "beam", story, (x1, y1, z), (x2, y2, z), section, **more))
+        return self._add(Frame(name, "beam", story, (x1, y1, float(z1)), (x2, y2, float(z2)), section, **more))
+
+    def truss(self, name: str, start, end, story: str, top: str, bottom: str, web: str, depth: float, panels: int, post: str = "",
+              kind: str = "pratt", rise: float = 0.0, depth_end: float | None = None, bearing: str = "bottom", posts: bool = True,
+              closed: bool = False, size=None) -> Truss:
+        """A plane steel truss between two plan points at the level of a story, on columns, beams or other trusses.
+
+        ``top``, ``bottom``, ``web``, ``post`` (as the web when not given): sections. ``size``: the function of ``job/model.py``
+        that gives each member its size by name; the members are ``<name>-TC`` (``TC1``, ``TC2`` with a ridge), ``-BC``,
+        ``-D1...`` (diagonals) and ``-V1...`` (posts).
+        ``depth`` between the axes of the chords at the ends (0: they meet there), ``rise``: how much higher the ridge in the
+        middle is, ``depth_end``: another depth at the far end (a roof with one slope). ``bearing``: the chord that lies on the
+        supports. A truss that bears on its top chord has a bottom chord from its first to its last panel point only;
+        ``closed=True`` takes it to the ends, and columns there make a rigid frame of it.
+
+        The chords run through their joints and are pinned at the supports; the diagonals and posts are pinned in the plane of
+        the truss. The work points are on the axes of the chords."""
+        if name in self.trusses:
+            raise ValueError(f"Two trusses are named {name!r}")
+        a, b = self.point(start), self.point(end)
+        span = math.dist(a, b)
+        if span < 1.0:
+            raise ValueError(f"{name}: no span")
+        joints, parts = layout(name, a, b, self.level(story), float(depth), int(panels), kind, float(rise),
+                               None if depth_end is None else float(depth_end), bearing, posts, closed)
+        deep = max(float(depth), float(depth if depth_end is None else depth_end), (depth + (depth if depth_end is None else depth_end)) / 2 + rise)
+        made = Truss(name, story, kind, bearing, span, deep, joints)
+        turn = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
+        sections = {"top": top, "bottom": bottom, "web": web, "post": post or web}
+        bears = [*made.ends, *(p for p in (joints["bottom"][0], joints["bottom"][-1]) if closed and p)]
+        for tail, part, p, q in parts:
+            member = f"{name}-{tail}"
+            section = sections[part] if size is None else size(member, sections[part])
+            if not self.is_steel(section):
+                raise ValueError(f"{member}: a truss is of steel, {section!r} is not")
+            more = {"mods": {}, "rigid_zone": 0.0, "truss": name, "part": part}
+            if part in ("top", "bottom"):
+                pins = ["M2 M3" if any(math.dist(e, s) < 1.0 for s in bears) else "" for e in (p, q)]
+                # the legs of angles that stand out are at the outer face of the truss, the others point to the web members
+                frame = Frame(member, "beam", story, p, q, section, angle=180.0 if part == "bottom" else 0.0,
+                              release_i=pins[0], release_j=pins[1], **more)
+            else:
+                frame = Frame(member, "brace", story, p, q, section, angle=turn if part == "post" else 0.0,
+                              release_i="T M3", release_j="M3", joined=False, **more)
+            made.members.setdefault(part, []).append(self._add(frame).name)
+        self.trusses[name] = made
+        return made
+
+    def truss_joint(self, name: str, panel: int, chord: str = "top") -> tuple[float, float, float]:
+        """The point (x, y, z) of a panel point, 0 at the start: where purlins and other members meet the truss."""
+        p = self.trusses[name].joints[chord][panel]
+        if p is None:
+            raise ValueError(f"truss {name}: its {chord} chord has no joint {panel}")
+        return p
+
+    def truss_load(self, name: str, pattern: str, w: float, chord: str = "top", at_joints: bool = True) -> None:
+        """A load of ``w`` N per mm of plan length on a chord, down (negative: uplift). It arrives at the panel points, as from
+        purlins there, or with ``at_joints=False`` along the chord, which it then bends."""
+        t = self.trusses[name]
+        if not at_joints:
+            for member in t.members[chord]:
+                f = self.frames[member]
+                self.line_load(member, pattern, w * math.dist(f.i[:2], f.j[:2]) / f.length)
+            return
+        points = [p for p in t.joints[chord] if p is not None]
+        for k, p in enumerate(points):
+            wide = sum(math.dist(p[:2], q[:2]) / 2 for q in points[max(k - 1, 0):k] + points[k + 1:k + 2])
+            self.point_loads.append(PointLoad(p, pattern, (0.0, 0.0, -w * wide, 0.0, 0.0, 0.0)))
 
     def brace(self, name: str, low, high, story: str, section: str, bottom: float | None = None, top: float | None = None,
               pinned: bool = True, **more) -> Frame:

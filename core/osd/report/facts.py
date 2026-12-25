@@ -92,7 +92,7 @@ def steel_sizes(building) -> pd.DataFrame:
     for f in building.frames.values():
         s = building.sections[f.section]
         if s.steel:
-            row = found[f.kind.capitalize(), s.shape.name, s.material, s.line_weight(building.materials[s.material]) / 9.80665 * 1e3]
+            row = found[f.called.capitalize(), s.shape.name, s.material, s.line_weight(building.materials[s.material]) / 9.80665 * 1e3]
             row[0] += 1
             row[1] += f.length / 1e3
             row[2] += s.line_weight(building.materials[s.material]) * f.length / 9.80665e3

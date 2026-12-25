@@ -67,18 +67,19 @@ def summary(analysis, design=None) -> dict:
                 row[f"Drift {d} / limit"] = round(float(worst["Inelastic"]) / limits[d], 3)
     if design is not None:
         found = ratios(design)
-        kind = {f.name: f.kind for f in a.building.frames.values()}
-        for k in ("beam", "column", "brace"):
+        kind = {f.name: "truss" if f.truss else f.kind for f in a.building.frames.values()}
+        for k in ("beam", "column", "brace", "truss"):
             own = {n: r for n, r in found.items() if kind.get(n) == k}
-            if k == "brace" and not own:
+            if k in ("brace", "truss") and not own:
                 continue
+            many = "Truss members" if k == "truss" else f"{k.capitalize()}s"
             values = {n: r.value for n, r in own.items() if np.isfinite(r.value)}
             if values:
                 worst = max(values, key=values.get)
                 row["Largest beam section use" if k == "beam" else f"Largest {k} D/C"] = round(values[worst], 3)
                 row[f"Worst {k}"] = f"{worst} ({own[worst].check})"
-            row[f"{k.capitalize()}s failing"] = sum(r.failed for r in own.values())
-            row[f"{k.capitalize()}s"] = len(own)
+            row[f"{many} failing"] = sum(r.failed for r in own.values())
+            row[many] = len(own)
     volume = concrete_volume(a.building)
     for k, v in volume.items():
         if v:

@@ -83,7 +83,8 @@ def items(b) -> tuple[list[dict], list]:
                     **({"steel": [m.fy, m.fu], "outline": s.shape.outline, "wall": [s.shape.tw, s.shape.tf]} if s.steel else
                        {"fc": m.fc, "fy": s.fy, "fys": s.fys}), "E": m.E, "mat": s.material, "angle": f.angle,
                     "mods": f.mods, "rel": [f.release_i, f.release_j], "rz": f.rigid_zone, "card": f.cardinal,
-                    "R": np.round(geometry.axes(f.i, f.j, f.angle), 6).tolist(), **({} if f.joined else {"loose": 1})})
+                    "R": np.round(geometry.axes(f.i, f.j, f.angle), 6).tolist(), **({} if f.joined or f.truss else {"loose": 1}),
+                    **({"truss": f.truss} if f.truss else {})})
         if f.path:                                     # its joints, the distance of each along it, and the local axes there
             out[-1]["path"] = [np.round(p, 1).tolist() for p in f.points]
             out[-1]["ps"] = [round(s, 1) for *_, s, _ in f.pieces] + [round(f.length, 1)]
@@ -317,7 +318,7 @@ def steel_member_design(design, b) -> dict[str, dict]:
     for name, c in s.checks.items() if s is not None else ():
         out[name] = {"tables": [_table(t.title, t.header, [[_greek(v) for v in r] for r in t.rows], _greek(t.note)) for t in member_tables(s, name, b)],
                      "status": "OK" if c.passed else "; ".join(c.problems), "ok": int(c.passed), "steel": 1,
-                     "role": f"Steel {s.demands[name].kind}",
+                     "role": f"Steel {b.frames[name].called}",
                      "checks": [[n, _num(min(r[0], 99.0))] for n, r in c.ratios.items()]}
         for t in out[name]["tables"]:
             t["h"] = [_greek(h) for h in t["h"]]

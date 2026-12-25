@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from osd import paths  # noqa: F401 - puts the sdt copy on the path
@@ -13,6 +14,7 @@ TITLE = 45.0             # mm on paper under the plan for its title
 
 
 PIECE = "~"          # between the name of a curved beam and the number of its piece
+JOIN = ", "            # between the marks of beams that lie over each other in plan
 STEEL = "S-WF"           # wide-flange members in plan, drafting standard
 
 
@@ -52,8 +54,14 @@ def floor_plans(b, stories: list[str] | None = None) -> list:
         level = [column(f, "bottom") for f in columns if abs(min(f.i[2], f.j[2]) - story.elevation) < 1.0]
         floor.columns_above = [c for c in level if c.bottom not in below]
         supports = below | {c.bottom for c in floor.columns_above}
+        for t in b.trusses.values():                 # a truss is one line with its name
+            if t.story == story.name:
+                (x1, y1, _), (x2, y2, _) = t.ends
+                i, j = (_joint(p) for p in t.ends)
+                wide = max(b.sections[b.frames[n].section].width for n in t.members[t.bearing])
+                floor.beams.append(PlanBeam(t.name, x1, y1, x2, y2, wide, i, j, girder=i in supports or j in supports))
         for f in b.frames.values():
-            if f.kind == "beam" and f.story == story.name:
+            if f.kind == "beam" and f.story == story.name and not f.truss:
                 s, i, j = b.sections[f.section], _joint(f.i), _joint(f.j)
                 if f.curved == "plan":              # sdt draws straight beams: one for each piece, see _curves
                     ends = [_joint(p) for p in f.points]
@@ -63,9 +71,27 @@ def floor_plans(b, stories: list[str] | None = None) -> list:
                     continue
                 floor.beams.append(PlanBeam(f.name, *f.i[:2], *f.j[:2], 0.0 if s.circular and not s.steel else s.width, i, j,
                                             girder=i in supports or j in supports))
+        floor.beams = _stacked(b, floor.beams)
         floor.walls = [PlanWall(w.name, *w.a, *w.b, w.thickness) for w in b.walls.values() if w.story == story.name]
         if (floor.beams or floor.columns or floor.walls) and (not stories or story.name in stories):
             out.append(floor)
+    return out
+
+
+def _stacked(b, beams: list) -> list:
+    """Beams of a story that lie over each other in plan, as a purlin over a strut, are one line with all their marks, the highest first."""
+    groups: dict[tuple, list] = {}
+    for f in beams:
+        groups.setdefault(tuple(sorted(((round(f.x1), round(f.y1)), (round(f.x2), round(f.y2))))), []).append(f)
+    out = []
+    for own in groups.values():
+        keep = max(own, key=lambda f: f.width)
+        if len(own) > 1:
+            high = {f.name: max(b.frames[f.name].i[2], b.frames[f.name].j[2]) if f.name in b.frames else b.level(b.trusses[f.name].story)
+                    for f in own if PIECE not in f.name}
+            if len(high) == len(own):
+                keep = replace(keep, name=JOIN.join(sorted(high, key=lambda n: -high[n])))
+        out.append(keep)
     return out
 
 
@@ -123,7 +149,7 @@ def write_plan(b, floor, grids, box, path: Path, scale: float, dimensions: bool 
     _clear_slab_marks(msp, floor, openings, scale)
     _wall_marks(msp, floor, walls or {}, 2.5 * scale)
     _clear_names(msp, floor, set((walls or {}).values()))
-    _clear_marks(msp, floor, scale, set(clouded))
+    _clear_marks(msp, floor, scale, set(clouded) | {f.name for f in floor.beams if set(f.name.split(JOIN)) & set(clouded)})
     _clear_dimensions(msp, scale)
     doc.saveas(path)
 
@@ -140,8 +166,9 @@ def write_plan(b, floor, grids, box, path: Path, scale: float, dimensions: bool 
             half = 0.45 * t.dxf.height * len(t.dxf.text)
             turn = math.radians(t.dxf.rotation)
             h = 0.6 * t.dxf.height
-            where[t.dxf.text] = (p.x, p.y, abs(half * math.cos(turn)) + abs(h * math.sin(turn)),
-                                 abs(half * math.sin(turn)) + abs(h * math.cos(turn)))
+            for name in t.dxf.text.split(JOIN):
+                where[name] = (p.x, p.y, abs(half * math.cos(turn)) + abs(h * math.sin(turn)),
+                               abs(half * math.sin(turn)) + abs(h * math.cos(turn)))
     for w in floor.walls:
         where[w.name] = ((w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2, abs(w.x2 - w.x1) / 2 + w.thickness / 2,
                          abs(w.y2 - w.y1) / 2 + w.thickness / 2)
@@ -208,14 +235,15 @@ def _steel(doc, msp, b, floor) -> None:
     """Steel beams go to the layer of the office for them, and a column of an I-shape is drawn as one."""
     from osd.viz.geometry import plan_ring
 
-    own = {f.name for f in b.frames.values() if b.sections[f.section].steel}
+    own = {f.name for f in b.frames.values() if b.sections[f.section].steel} | set(b.trusses)
     if not own:
         return
     if STEEL not in doc.layers:
         doc.layers.add(STEEL, color=2, linetype="HIDDEN" if "HIDDEN" in doc.linetypes else "Continuous")
-    if any(_whole(f.name) in own for f in floor.beams):
+    steel = {f.name for f in floor.beams if set(_whole(f.name).split(JOIN)) <= own}
+    if steel:
         for f, line in _drawn(msp, floor):
-            if _whole(f.name) in own:
+            if f.name in steel:
                 line.dxf.layer = STEEL
     for c in floor.columns:
         if c.name not in own or not b.sections[b.frames[c.name].section].shape.kind == "I":
@@ -240,7 +268,7 @@ def _braces(doc, msp, b, floor, scale: float) -> None:
 
     bays: dict[tuple, list[str]] = {}
     for f in b.frames.values():
-        if f.kind == "brace" and f.story == floor.story:
+        if f.kind == "brace" and f.story == floor.story and not f.truss:
             bays.setdefault(tuple(sorted((tuple(round(v) for v in f.i[:2]), tuple(round(v) for v in f.j[:2])))), []).append(f.name)
     if bays and STEEL not in doc.layers:
         doc.layers.add(STEEL, color=2, linetype="HIDDEN" if "HIDDEN" in doc.linetypes else "Continuous")

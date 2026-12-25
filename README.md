@@ -3,8 +3,8 @@
 Linear static and response spectrum analysis of reinforced concrete and steel buildings in OpenSeesPy, with member design to
 **NSCP 2015**: from a building written in Python to the report and the drawings, without ETABS.
 
-It covers concrete frames and shear walls, wide-flange and tube steel members, steel moment frames and braced frames,
-curved beams, membrane slabs and rigid diaphragms. The design rules for concrete are those of
+It covers concrete frames and shear walls, steel members (wide-flange, tube, angle and channel), steel moment frames and
+braced frames, trusses, curved beams, membrane slabs and rigid diaphragms. The design rules for concrete are those of
 [structural-design-toolkit](https://github.com/nhniegas/structural-design-toolkit) (sdt), copied unchanged into
 `core/sdt`. ETABS is used only to check the template; a job does not need it.
 
@@ -114,6 +114,9 @@ b.curved_beam("2FGX-3", ("C", "2"), ("D", "2"), "2F", "W24X146_A992", through=(1
 | W, HP, M, rectangular and round HSS, Pipe | as in the AISC tables: `W14X90`, `HSS14X6X1/2`, `HSS16X0.375`, `Pipe8STD` |
 | rolled and built-up I in mm, d x bf x tw x tf | `H_400X200X8X13`, `BH_600X250X10X16` |
 | rectangular tube in mm, design wall 0.93 t or the whole wall | `RHS_200X100X6`, `RHSS_200X100X6` |
+| one angle | `L4X4X1/4`, or in mm, legs x thickness: `L_100X75X8` |
+| two angles, the first leg back to back, and the gap | `2L4X4X1/4X3/8`, `2L_100X75X8X10` |
+| channel | `C8X11.5`, `MC8X20`, or in mm: `CH_200X75X9X12` |
 
 `osd design` checks each member to NSCP Chapter 5 (AISC 360-10), LRFD: local buckling, compression with slender elements,
 tension, bending about both axes with lateral-torsional buckling, shear, axial force with bending, deflection, and torsion
@@ -136,6 +139,36 @@ design examples, and as in the steel module of sdt.
 - **Stability** (NSCP 503, Appendix A-7): notional loads of 0.2 % of the gravity load, K = 1.0. Above a second-order drift of 1.1
   times the first-order one, the steel members take their forces from a direct analysis with 0.8 EI, 0.8 EA and 0.3 %.
 - **Not covered**: the joint between a steel beam and a concrete column. `osd check` warns of one with a moment connection.
+
+### Trusses
+
+```python
+b.truss("RT1", ("A", "1"), ("B", "1"), "RD", "2L_100X75X8X10_A36", "2L_90X90X8X10_A36", "2L_65X65X6X10_A36",      # top, bottom, web
+        depth=800, panels=8, rise=1500, size=size)                                      # kind="pratt", "howe" or "warren"
+b.truss("FT1", (0, 3000), (15000, 3000), "2F", TOP, BOTTOM, WEB, depth=1000, panels=10, kind="warren", bearing="top")
+b.truss_load("RT1", "LIVEROOF", 2.4)                                                    # N per mm of plan, at the joints
+b.pattern("WX", "Wind"); b.truss_load("RT1", "WX", -3.6)                                # uplift
+b.beam("RDP-1", b.truss_joint("RT1", 2)[:2], b.truss_joint("RT2", 2)[:2], "RD", "W6X15_A992", pinned=True,
+       elevation=b.truss_joint("RT1", 2)[2])                                            # a purlin between two trusses
+b.brace("RDX-1", low[:2], high[:2], "RD", "HSS3X3X1/4_A36", bottom=low[2], top=high[2]) # bracing in the plane of the roof
+```
+
+The members are `RT1-TC1` and `RT1-TC2` (top chord on each side of the ridge; `-TC` without one), `RT1-BC`, `RT1-D1...` and
+`RT1-V1...`. A truss is flat, pitched (`rise`) or of one slope (`depth_end`), and bears on its bottom or its top chord. Each
+truss has its elevation in the drawings (trusses that are alike share one) and its members in a schedule.
+
+- **Chords** run through their joints. They buckle in the plane of the truss between its joints, and out of it between the
+  members that hold them sideways. `osd check` names a chord that nothing holds.
+- **A roof needs bracing in its plane**, or it moves sideways as a whole. The analysis finds the load at which the structure
+  buckles and stops when that is under its P-Delta loads.
+- **One angle as a web** is taken as connected by its longer leg (NSCP 505.5(1)): `members: {"RT1-D*": {leg: short}}` in
+  `design.yaml` for the other. The template uses the rules for plane trusses only, not those of box and space trusses.
+- **Net area of angles and channels** in webs and braces: 0.60 of the gross area until the connection is known (NSCP 504.3),
+  marked HOLD.
+- **Two angles** get as many connectors as NSCP 505.6.2 asks. The sheet of each member says how many.
+- **A chord in a rigid floor** shows no axial force in a linear analysis, here and in ETABS. Here it is found from the webs.
+- **Wind**: the calculated wind pushes only at rigid floors. Give the wind on a roof or a shed as loads in patterns `WX` and `WY`.
+- Each truss has one span. The warping of open shapes under torsion is left out for angles and channels.
 
 ### Steel frames for the earthquake
 
@@ -192,6 +225,7 @@ each measured against the largest force of that member and case.
 | `curve1`: 2 levels, curved girder, curved cantilever and arch, 30 members | 0.3 % without wind (wind 3.3 %) | 77 % (91 % without wind) |
 | `steel1`: 2 levels, concrete frame with a steel bay and a steel girder curved in plan, 42 members | 0.1 % | 99 % (the rest: 3.4 % apart in the torsion of six columns) |
 | `steel2`: 4 levels, steel moment frames and braced frames, 154 members | 0.04 % | 98 % (the rest: small weak-axis forces and torsion of columns, at most 0.1 kN and 0.7 kN-m apart) |
+| `truss1`: a hall with floor and roof trusses on concrete columns, 229 members | 0.4 % (3rd period 6 %) | gravity, live load and wind 94 %; earthquake 28 % static, 59 % spectrum (see trusses below) |
 | a full-size frame of 2,602 members (not in this repository) | 0.7 % | 92 % (95 % of the forces over a quarter of the largest, away from its basement wall) |
 | a full-size frame of 2,728 members (not in this repository) | 0.2 % | 91 % (97 %) |
 | a full-size frame of 2,521 members (not in this repository) | 0.1 % | 92 % without wind (earthquake 98 %, gravity 83 %) |
@@ -216,6 +250,11 @@ What differs, and why:
   (12 % in the shear of the curved girder under live load, 11 % in the girder behind it, 53 % at the end of the small beam that
   lands on it). The wind there is 2.6 to 3.3 % apart for the reason below. The torsion of the floors under earthquake along X,
   which is small there, is up to 5 % apart in the spectrum case. A curved beam drawn as one in ETABS joins other beams at its two ends only.
+- **Trusses.** ETABS gives the static earthquake force of a joint by the height of its story, here by its own height: a pitched
+  roof gets 4 % more. The mass of a floor truss goes to its ends here (3 % more on that floor). With both taken as in ETABS,
+  85 % of all forces on `truss1` are within 3 %, and the rest are small. Under gravity, live load and wind the axial forces are
+  within 0.7 %, the main moments within 2.5 %. ETABS moves the mass of a pitched roof to the level of its story unless
+  that is switched off, which hides the force in the roof bracing. The generated model has it off.
 - **Round columns.** ETABS's torsion constant is 2.6 % low.
 - **Period cap.** ETABS with typed Ca and Cv caps T at 1.4 TA in some models and 1.3 TA in others. Here NSCP 208.5.2.2
   applies: 1.3 TA in Zone 4.
@@ -246,7 +285,7 @@ table and the loop give the use of the **section's limits** (most steel, most sh
 
 ## Not covered
 
-Steel connections, trusses, angles and channels, cold-formed purlins, slabs as shells, foundations (reactions are given), nonlinear analysis, search for the cheapest frame. Slab panels
+Steel connections, cold-formed purlins, space trusses, slabs as shells, foundations (reactions are given), nonlinear analysis, search for the cheapest frame. Slab panels
 are designed whole: the slab around an opening is detailed by hand. The least wind load of NSCP 207B.4.7 is compared in the
 report, not run as a load case.
 

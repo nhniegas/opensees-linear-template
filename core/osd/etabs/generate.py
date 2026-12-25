@@ -108,7 +108,7 @@ def write_model(model, b: Building, settings: Settings, path) -> dict[str, str]:
     cut = [s.name for s in b.slabs.values() if s.holes]
     if cut:
         log.problems.append(f"the holes of these slabs are not in ETABS, which has them whole: {', '.join(cut)}")
-    apart = [f.name for f in b.frames.values() if not f.joined]
+    apart = [f.name for f in b.frames.values() if not f.joined and not f.truss]
     if apart:
         log.problems.append(f"joined to what crosses them in ETABS, not in OpenSees: {', '.join(apart)}")
     path = Path(path).resolve()
@@ -131,8 +131,11 @@ def _patterns(model, b, settings, ms, log) -> None:
         lateral[name] = "Seismic" if capped else "Seismic (Drift)"
     for name in (settings.wind_cases if settings.wind else ()):
         lateral[name] = "Wind"
+    both = [n for n in lateral if n in b.patterns]
+    if both:
+        log.problems.append(f"{', '.join(both)}: loads of the model and automatic wind in one pattern. Compare its cases with care")
     for name, kind, weight in [*((p.name, p.kind, p.self_weight) for p in b.patterns.values()),
-                               *((k, v, 0.0) for k, v in lateral.items())]:
+                               *((k, v, 0.0) for k, v in lateral.items() if k not in b.patterns)]:
         _ok(model.LoadPatterns.Add(name, ms._pattern_type(kind), weight, True), f"load pattern {name}")
     for name in spare.values():
         model.LoadCases.Delete(name)
@@ -170,7 +173,7 @@ def _frames(model, b, frames, offsets) -> None:
             at_i, at_j = offsets[f.name][0] - start, offsets[f.name][1] - (f.length - start - long)
             faces = [min(max(v, 0.0), long - 2.0) for v in (at_i, at_j)][::way]
             _ok(api.SetEndLengthOffset(name, False, *faces, f.rigid_zone), f"{name} end offsets")
-        elif f.kind == "brace":          # from joint to joint
+        elif f.kind == "brace" or f.truss:                             # from joint to joint
             _ok(api.SetEndLengthOffset(name, False, 0.0, 0.0, 0.0), f"{name} end offsets")
         else:
             _ok(api.SetEndLengthOffset(name, True, 0.0, 0.0, f.rigid_zone), f"{name} end offsets")
@@ -245,10 +248,32 @@ def _areas(model, b, mesh, ms, log) -> None:
     ms.set_one_way_slabs(model, one_way, log)
 
 
+def _mass_at_joints(model, ms) -> None:
+    """ETABS moves all mass to the levels of the stories, that of a pitched roof to the joints of its bottom chords. Trusses under
+    no rigid floor keep it at their joints here."""
+    key, tables = "Mass Source Definition", model.DatabaseTables
+    current = tables.GetTableForEditingArray(key, "", 0, [], 0, [])
+    fields = [str(v) for v in ms.as_list(current[1])]
+    values = ["" if v is None else str(v) for v in ms.as_list(current[3])]
+    lump = next((k for k, name in enumerate(fields) if "lump" in name.lower()), None)
+    if lump is None:
+        raise GenerateError(f"ETABS has no lumping in {key}: {', '.join(fields)}")
+    for row in range(0, len(values), len(fields)):
+        if values[row + lump]:
+            values[row + lump] = "No"
+    _ok(tables.SetTableForEditingArray(key, 0, fields, len(values) // len(fields), values), key)
+    applied = tables.ApplyEditedTables(True, 0, 0, 0, 0, "")
+    if int(applied[0]) or int(applied[1]):
+        raise GenerateError(f"{key}: {applied[4]}")
+
+
 def _cases(model, b, settings, ms, log, path) -> None:
     source = {k: v for k, v in b.mass_source.items() if v}
     _ok(model.PropMaterial.SetMassSource_1(False, False, True, len(source), list(source), list(source.values())),
         "the mass source")
+    floors = [b.level(s) for s in b.diaphragms]
+    if any(all(p is None or abs(p[2] - z) > 1.0 for chord in t.joints.values() for p in chord for z in floors) for t in b.trusses.values()):
+        _mass_at_joints(model, ms)
     if settings.pdelta and b.pdelta:
         rows = [{"LoadPattern": k, "ScaleFactor": v, "RelConTol": 0.0001 if not i else "",
                  "AutoMethod": "Iterative Based on Loads" if not i else ""} for i, (k, v) in enumerate(b.pdelta.items())]

@@ -72,7 +72,8 @@ class Engine:
         self.xyz = np.array(mesh.xyz)
         self.node_mass = mass.copy()
         self.floors = self._floors()
-        self.springs: list[tuple[int, int, float]] = []       # lower node, upper node, P / h
+        self.springs: list[tuple] = []       # lower node, upper node, P / h (across: P / L and the axis of a member that is not upright)
+        self.buckling = float("inf")         # the P-Delta loads times this buckle the structure, by its first-order forces
         self.built = False
 
     # ---- diaphragms ----
@@ -138,9 +139,10 @@ class Engine:
             free = [int(n) + 1 for n in floor.nodes]
             ops.rigidDiaphragm(3, tag, *free)
         first = len(self.mesh.elements) + len(self.mesh.shells) + 1
-        for k, (low, high, rate) in enumerate(self.springs):
+        for k, (low, high, rate, *axis) in enumerate(self.springs):
             ops.uniaxialMaterial("Elastic", first + k, -rate)
-            ops.element("zeroLength", first + k, low + 1, high + 1, "-mat", first + k, first + k, "-dir", 1, 2)
+            turn = ("-dir", 2, 3, "-orient", *axis[0][0].tolist(), *axis[0][1].tolist()) if axis else ("-dir", 1, 2)
+            ops.element("zeroLength", first + k, low + 1, high + 1, "-mat", first + k, first + k, *turn)
         ops.constraints("Transformation")
         ops.numberer("RCM")
         ops.system("UmfPack")
@@ -321,7 +323,7 @@ class Engine:
         root = np.sqrt(mass)
         flex = response[:, nodes, dirs]
         inverse, vectors = np.linalg.eigh((flex + flex.T) / 2 * np.outer(root, root))
-        order = np.argsort(inverse)[::-1][:count]
+        order = [k for k in np.argsort(inverse)[::-1][:count] if inverse[k] > 1e-12 * inverse.max()]     # a floor without mass has no mode
         values = 1.0 / inverse[order]
         shapes = np.array([np.einsum("d,dnj->nj", vectors[:, k] * root, response) * w
                            for k, w in zip(order, values)])
@@ -339,18 +341,69 @@ class Engine:
             springs = []
             for k, e in enumerate(self.mesh.elements):
                 rise = e.R[0, 2] * e.L
-                brace = self.mesh.building.frames[e.frame].kind == "brace"
-                if brace or abs(e.R[0, 2]) > 0.7:
+                if self.mesh.building.frames[e.frame].kind != "brace" and abs(e.R[0, 2]) > 0.7:
                     low, high = (e.ni, e.nj) if rise > 0 else (e.nj, e.ni)
-                    springs.append((low, high, -axial[k] / (e.L if brace else abs(rise))))    # P sin / (L sin) of a brace
+                    springs.append((low, high, -axial[k] / abs(rise)))
+                else:                                   # chords, arches and braces: across the member, either way
+                    springs.append((e.ni, e.nj, -axial[k] / e.L, e.R))
             springs += self._wall_springs()
             self.springs = [s for s in springs if abs(s[2]) > 1e-9]
+            if previous is None:
+                self.buckling = self._buckling()
+                if self.buckling <= 1.0:
+                    raise RuntimeError(self._buckled())
             now = np.array([s[2] for s in springs])
             self.built = False
             if previous is not None and np.abs(now - previous).max() <= tolerance * max(np.abs(now).max(), 1e-9):
                 return step + 1
             previous = now
         return most
+
+    def _buckling(self) -> float:
+        """The factor on the P-Delta loads at which the structure buckles, from the springs of their first-order forces, with the
+        model as built: without springs."""
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.linalg import ArpackError, LinearOperator, eigs
+
+        own = [s for s in self.springs if abs(s[2]) > 1e-6]
+        if not own or max(s[2] for s in own) <= 0:
+            return float("inf")
+        rows, columns, values = [], [], []
+        for k, (low, high, rate, *axis) in enumerate(own):
+            for q, way in enumerate(axis[0][1:] if axis else np.eye(3)[:2]):
+                rows += [2 * k + q] * 6
+                columns += [3 * high + d for d in range(3)] + [3 * low + d for d in range(3)]
+                values += [*way, *(-way)]
+        n = len(self.xyz)
+        across = coo_matrix((values, (rows, columns)), (2 * len(own), 3 * n)).tocsr()
+        rate = np.repeat([s[2] for s in own], 2)
+
+        def once(v):
+            load = np.zeros((n, 6))
+            load[:, :3] = (across.T @ (rate * np.real(v).ravel())).reshape(n, 3)
+            top = max(np.abs(load).max(), 1e-30)
+            u = self.solve(load * (1e6 / top))                # small loads would be left out
+            self.shape = u[:n]
+            return across @ u[:n, :3].ravel() * (top / 1e6)
+        size = 2 * len(own)
+        start = np.random.default_rng(1).normal(size=size)
+        try:
+            if size < 12:
+                found = np.linalg.eigvals(np.array([once(v) for v in np.eye(size)]).T)
+            else:
+                found, shapes = eigs(LinearOperator((size, size), once, dtype=float), k=1, which="LR", v0=start, tol=1e-3, ncv=min(size, 20))
+                once(shapes[:, 0])
+        except ArpackError:
+            return float("nan")
+        top = float(np.real(found).max())
+        return 1.0 / top if top > 0 else float("inf")
+
+    def _buckled(self) -> str:
+        move = np.abs(self.shape[:, :3])
+        n, way = np.unravel_index(move.argmax(), move.shape)
+        names = sorted({e.frame for e in self.mesh.elements if n in (e.ni, e.nj)})
+        return (f"The structure buckles under {self.buckling:.2f} of its P-Delta loads: it moves in {'XYZ'[way]} most, at "
+                f"{', '.join(names[:5])}. Look for a frame, a roof or a chord that nothing braces (osd check)")
 
     def _wall_springs(self) -> list[tuple[int, int, float]]:
         out = []

@@ -192,16 +192,16 @@ def _split_sign(base, tip, v):
 def force_scene(analysis, load, force: str, step: int | None = None, scale: float | None = None,
                 envelope=None, kinds=("beam", "column", "brace")) -> Scene:
     """Diagram of ``force`` (P V2 V3 T M2 M3) on every member. ``envelope``: (high, low) arrays in
-    place of a load, ``load`` then being its name. ``scale``: mm on the picture per N or N-mm."""
+    place of a load, ``load`` then being its name. ``kinds``: also "truss", all the members of trusses. ``scale``: mm on the picture per N or N-mm."""
     if force not in results.FORCES:
         raise ValueError(f"{force!r} is not one of {', '.join(results.FORCES)}")
     column, unit, unit_name = results.FORCES[force]
     high, low = envelope or results.combined(analysis, load, "F", step)
-    kind = {f.name: f.kind for f in analysis.building.frames.values()}
-    wanted = np.array([kind[e.frame] in kinds for e in analysis.mesh.elements])
+    shown = {f.name: f.kind in kinds or bool(f.truss) and "truss" in kinds for f in analysis.building.frames.values()}
+    wanted = np.array([shown[e.frame] for e in analysis.mesh.elements])
     used = wanted[analysis.station_index]
     top = float(max(np.abs(high[used, column]).max(initial=0), np.abs(low[used, column]).max(initial=0)))
-    spans = [f.length for f in analysis.building.frames.values() if f.kind in kinds]
+    spans = [f.length for f in analysis.building.frames.values() if shown[f.name]]
     scale = scale or (0.3 * float(np.median(spans)) / top if top else 0.0)
     parts = {True: [], False: []}
     owners = {True: [], False: []}

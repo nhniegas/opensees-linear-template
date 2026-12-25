@@ -141,7 +141,7 @@ class PatternLoads:
 
     def _to_stories(self, load: np.ndarray) -> np.ndarray:
         """Wall joints between two stories give their mass to the joints above and below, the joints of an
-        arch to its two ends."""
+        arch or a truss to its two ends."""
         out = load.copy()
         z = np.array(self.mesh.xyz)[:, 2]
         b = self.mesh.building
@@ -153,6 +153,7 @@ class PatternLoads:
                     out[own[0].ni] += (1 - share) * load[e.ni]
                     out[own[-1].nj] += share * load[e.ni]
                     out[e.ni] = 0.0
+        self._trusses_to_ends(out, z)
         levels = np.array([b.base, *[s.elevation for s in b.stories]])
         done = set()
         for grid in self.mesh.wall_grid.values():
@@ -168,6 +169,33 @@ class PatternLoads:
                             out[grid[high, c]] += share * load[n]
                             out[n] = 0.0
         return out
+
+    def _trusses_to_ends(self, out: np.ndarray, z: np.ndarray) -> None:
+        """A truss with a chord in a rigid floor sways with it: its other joints give their mass to its bearing points.
+        A truss carried by another one comes first. A truss under no rigid floor keeps its mass at its joints: the bracing of
+        the roof takes the earthquake force from there to the columns."""
+        b = self.mesh.building
+        floors = [b.level(s) for s in b.diaphragms if any(q.name == s for q in b.stories)]
+        waiting = {}
+        for t in b.trusses.values():
+            if not any(p is not None and abs(p[2] - f) < 1.0 for chord in t.joints.values() for p in chord for f in floors):
+                continue
+            i, j = (self.mesh.node(p) for p in t.ends)
+            a, e = np.array(t.ends[0][:2]), np.array(t.ends[1][:2])
+            own = {n for name in t.names for k in self.mesh.pieces[name] for n in (self.mesh.elements[k].ni, self.mesh.elements[k].nj)}
+            own = [n for n in own - {i, j} if not any(abs(z[n] - f) < 1.0 for f in floors)]
+            waiting[t.name] = (i, j, own, [float((np.array(self.mesh.xyz[n][:2]) - a) @ (e - a)) / t.span ** 2 for n in own])
+        columns = {self.mesh.node(p) for f in b.frames.values() if f.kind == "column" for p in (f.i, f.j)}
+        while waiting:
+            ends = {n for i, j, *_ in waiting.values() for n in (i, j)} - columns
+            free = [t for t, (*_, own, _) in waiting.items() if not ends.intersection(own)] or list(waiting)[:1]
+            for t in free:
+                i, j, own, shares = waiting.pop(t)
+                for n, share in zip(own, shares):
+                    if n not in columns:
+                        out[i] += (1 - share) * out[n]
+                        out[j] += share * out[n]
+                        out[n] = 0.0
 
     def _self_weight(self, pattern: str, factor: float) -> None:
         b = self.mesh.building

@@ -12,7 +12,7 @@ from osd.steel.framing import Framing
 from osd.steel.members import BRACES_NEEDED, SteelOptions, check
 
 INNER = 8                # analyses in one turn
-KINDS = ("columns", "girders", "beams", "braces")
+KINDS = ("columns", "girders", "beams", "braces", "chords", "webs")
 DRIFT_ROUNDS = 10        # analyses to get the drift down
 STEP = 1.5               # most a stiffness grows in one of them
 
@@ -24,6 +24,9 @@ def roles(b, framing: Framing) -> dict[str, str]:
         if b.sections[f.section].steel:
             ends = framing.nodes[f.name][0][0], framing.nodes[f.name][-1][0]
             girder = any(b.frames[g].kind == "column" for n in ends for g in framing.at[n])
+            if f.truss:
+                out[f.name] = "chords" if f.chord else "webs"
+                continue
             out[f.name] = "columns" if f.kind == "column" else "braces" if f.kind == "brace" else "girders" if girder else "beams"
     return out
 
@@ -39,6 +42,14 @@ def grouped(names, groups: dict, alike=lambda name: None) -> list[list[str]]:
             out.append([n for n in own if alike(n) == key])
         left = [n for n in left if n not in own]
     return out + [[n] for n in left]
+
+
+def with_trusses(b, groups: dict) -> dict:
+    """The groups of the job, then one size for each chord of a truss, its diagonals and its posts."""
+    out = dict(groups or {})
+    for t in b.trusses.values():
+        out.update({(t.name, part): names for part, names in t.members.items()})
+    return out
 
 
 def by_size(c) -> bool:
@@ -79,7 +90,7 @@ def resize_steel(bench, given: dict, grown: set[str], shrink: bool) -> tuple[lis
             s = b.sections[b.frames[name].section]
             return kind_of[name], s.shape.kind, s.material
 
-        for names in grouped(sorted(design.demands, key=natural_key), given["groups"], alike):
+        for names in grouped(sorted(design.demands, key=natural_key), with_trusses(b, given["groups"]), alike):
             first = b.sections[b.frames[names[0]].section]
             now = [b.sections[b.frames[n].section].shape for n in names]
             allowed = [s for s in lists[kind_of[names[0]]] if s.kind == first.shape.kind]

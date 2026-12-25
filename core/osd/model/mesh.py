@@ -67,7 +67,9 @@ def _end_offsets(b: Building, mesh: Mesh, at_node: dict) -> None:
         for end, other in ((f.i, f.points[1]), (f.j, f.points[-2])):        # a curved beam: along its end piece
             offset = 0.0
             here = at_node[mesh.node(end)]
-            if f.kind == "beam":
+            if f.truss:
+                pass                                     # a truss runs from work point to work point
+            elif f.kind == "beam":
                 d = (other[0] - end[0], other[1] - end[1])
                 for g in here:
                     if g.kind == "column" and math.dist(g.j, end) <= TOL:   # none for a column planted on it (ETABS)
@@ -177,11 +179,13 @@ def build_mesh(b: Building) -> Mesh:
                 n = mesh.node(p)
                 if n not in cuts:
                     cuts[n] = _place(mesh.xyz[n], f)
-        elif f.kind == "brace":
-            for n, p in enumerate([*mesh.xyz]):
-                t = _on_segment(p, f.i, f.j)
-                if t is not None:
-                    cuts[n] = t
+        elif f.kind in ("brace", "beam"):
+            xyz = np.array(mesh.xyz)
+            d = np.subtract(f.j, f.i) / f.length
+            t = (xyz - f.i) @ d
+            off = np.linalg.norm(xyz - f.i - t[:, None] * d, axis=1)
+            for n in np.flatnonzero((off <= TOL) & (t > TOL) & (t < f.length - TOL)):
+                cuts[int(n)] = float(t[n])
             for p in crossings.get(f.name, ()):
                 n = mesh.node(p)
                 cuts.setdefault(n, _place(mesh.xyz[n], f))

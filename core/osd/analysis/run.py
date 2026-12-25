@@ -72,6 +72,8 @@ class Analysis:
     seconds: float = 0.0
     # gravity pattern -> direction -> member forces under 0.002 of its load sideways (NSCP 503.2.2.1); with steel columns only
     notional: dict[str, dict[str, np.ndarray]] = field(default_factory=dict)
+    loose: np.ndarray = field(default_factory=lambda: np.zeros(0, int))      # joints with mass on no floor
+    floor_chords: list = field(default_factory=list)      # rows of the stations of truss chords in a rigid floor: P from the webs
 
     def case(self, name: str, step: int | None = None) -> Case:
         return next(c for c in self.cases if c.name == name and (step is None or c.step == step))
@@ -84,7 +86,7 @@ class Recovery:
     """Member forces at all stations from joint displacements, in one matrix product."""
 
     def __init__(self, mesh: Mesh):
-        self.elements = mesh.elements
+        self.elements, self.b, self.pieces = mesh.elements, mesh.building, mesh.pieces
         rows, index, x = [], [], []
         self.first = []
         for k, e in enumerate(mesh.elements):
@@ -100,12 +102,37 @@ class Recovery:
             k, _ = e.stiffness()
             ends.append(-(k[0] @ e.rigid() @ e.turn()))
         self.axial = np.array(ends)
+        self.hidden = []                              # what a rigid floor takes out of the chords of trusses in it
+
+    def chords_in_floors(self, floors) -> None:
+        """A chord in a rigid floor has no axial force in the analysis: the floor has it. It is worked out from the webs of the
+        truss, joint by joint from the free end of the chord. Other forces of the floor in this chord are not in it."""
+        b, on = self.b, {}
+        for k, f in enumerate(floors):
+            on.update({int(n): k for n in f.nodes})
+        for t in b.trusses.values():
+            webs: dict[int, list[tuple[int, np.ndarray]]] = {}
+            for name in (*t.members.get("web", ()), *t.members.get("post", ())):
+                own = self.pieces[name]
+                e, last = self.elements[own[0]], self.elements[own[-1]]
+                webs.setdefault(e.ni, []).append((self.first[own[0]], e.R[0]))
+                webs.setdefault(last.nj, []).append((self.first[own[-1]] + len(last.stations) - 1, -last.R[0]))
+            for part in ("top", "bottom"):
+                terms: list[tuple[int, float]] = []
+                for k in (k for name in t.members.get(part, ()) for k in self.pieces[name]):
+                    e = self.elements[k]
+                    if on.get(e.ni, -1) != on.get(e.nj, -2):
+                        terms = []
+                        continue
+                    terms = terms + [(row, -float(way @ e.R[0])) for row, way in webs.get(e.ni, ())]
+                    if len(e.stations):
+                        self.hidden.append((slice(self.first[k], self.first[k] + len(e.stations)), terms))
 
     def report_pdelta(self, springs) -> None:
         """Column shears are reported with the P-Delta part (as ETABS): they add up to the story
         shear, while the slope of the moments is the shear of the member alone."""
         rate: dict[tuple[int, int], float] = {}
-        for low, high, r in springs:
+        for low, high, r, *_ in springs:
             rate[low, high] = r
         for k, e in enumerate(self.elements):
             r = rate.get((e.ni, e.nj)) or rate.get((e.nj, e.ni))
@@ -125,6 +152,8 @@ class Recovery:
             if len(e.stations):
                 a = self.first[k]
                 out[a:a + len(e.stations)] += e.loaded(local)
+        for rows, terms in self.hidden:
+            out[rows, 0] = sum((c * out[row, 0] for row, c in terms), 0.0)
         return out
 
     def axial_start(self, U: np.ndarray, pieces: dict) -> np.ndarray:
@@ -167,14 +196,17 @@ def analyze(b: Building, settings: Settings, log=lambda text: None) -> Analysis:
     engine = Engine(mesh, loads.mass(b.mass_source))
     by_story = {s.name: s.elevation for s in b.stories}
     recovery = Recovery(mesh)
+    recovery.chords_in_floors(engine.floors)
     log(f"{len(mesh.xyz)} nodes, {len(mesh.elements)} members, {len(mesh.shells)} shells")
     if settings.pdelta and b.pdelta:
         pieces = merge(loads, b.pdelta)
         rounds = engine.set_pdelta(loads.combine(b.pdelta), lambda U: recovery.axial_start(U, pieces))
-        log(f"P-Delta settled in {rounds} rounds")
+        log(f"P-Delta settled in {rounds} rounds. The structure buckles at {engine.buckling:.1f} times its loads" if np.isfinite(engine.buckling)
+            else f"P-Delta settled in {rounds} rounds")
         recovery.report_pdelta(engine.springs)
     engine.build()
-    modes = engine.modes(settings.modes) if engine.floors else None
+    high = engine.xyz[:, 2] > b.base + 1.0
+    modes = engine.modes(settings.modes) if engine.floors or engine.node_mass[high].any() else None      # a shed has no floor
     engine.build()
 
     cases: list[Case] = []
@@ -210,6 +242,7 @@ def analyze(b: Building, settings: Settings, log=lambda text: None) -> Analysis:
                 cases.pop()
 
     statics: dict[str, SeismicForces] = {}
+    loose = np.zeros(0, int)
     if settings.seismic and modes is not None:
         s = settings.seismic
         base = by_story.get(s.bottom, b.base)
@@ -228,17 +261,34 @@ def analyze(b: Building, settings: Settings, log=lambda text: None) -> Analysis:
             for n, e in enumerate([sign] if sign else [1, -1]):
                 floor = seismic_floor_forces(force, engine.floors, e * s.eccentricity, settings.amplify.get(direction))
                 static(name, nodal, floor, step=None if sign else n + 1)
+    # wind: the forces on the floors of the four steps, with the loads that the model gives in a pattern of this name (roof
+    # uplift, pressure on a shed) in each of them
+    given = [n for n, p in b.patterns.items() if p.kind == "Wind" and (np.abs(loads.nodal[n]).max() > 0 or loads.pieces[n])]
     if settings.wind and engine.floors:
         w = settings.wind
         steps = wind_steps(w, engine.floors, by_story.get(w.bottom, b.base), [(z, n) for n, z in by_story.items()])
         for name in settings.wind_cases:
+            nodal, pieces = (loads.nodal[name], loads.pieces[name]) if name in given else (empty, None)
             for n, (_, floor) in enumerate(steps):
-                static(name, empty, floor, step=n + 1)
+                static(name, nodal, floor, pieces, step=n + 1)
+    if settings.wind:
+        top = max((f.z for f in engine.floors), default=b.base)
+        crown = max(engine.xyz[:, 2])
+        if not engine.floors and not given:
+            log("WARNING no wind on the building: it has no floor to push at. Give the wind as loads in patterns WX and WY of the model")
+        elif not engine.floors and len(given) < len(settings.wind_cases) + 1:
+            log(f"WARNING the only wind is that of the loads in {', '.join(given)}: the building has no floor that the calculated wind pushes at")
+        elif crown > top + 1000.0:
+            log(f"WARNING the calculated wind stops at the top floor, {(crown - top) / 1e3:.1f} m under the highest joint: give the wind on what "
+                "is above as loads in the pattern WX or WY of the model")
+    for name in given:
+        if not any(c.name == name for c in cases):
+            static(name, loads.nodal[name], None, loads.pieces[name])
     scales = {}
     if settings.seismic and modes is not None and settings.spectra:
         scales = _spectra(settings, engine, modes, recovery, statics, cases, static, piers, drift)
     return Analysis(b, mesh, loads, engine, settings, cases, modes, statics, scales, recovery.index, recovery.x, piers,
-                    time.perf_counter() - start, notional)
+                    time.perf_counter() - start, notional, loose, [rows for rows, _ in recovery.hidden])
 
 
 def _spectra(settings, engine, modes, recovery, statics, cases, static, piers, drift) -> dict[str, float]:
@@ -262,6 +312,8 @@ def _spectra(settings, engine, modes, recovery, statics, cases, static, piers, d
         cases.pop()
         for store, value in zip(twist, (c.U, c.F, c.R, c.W, c.D)):
             store.append(value / 1e9)
+    if not engine.floors:                                                   # no floor to turn
+        twist = tuple([np.zeros_like(x)] for x in (cases[0].U, cases[0].F, cases[0].R, cases[0].W, cases[0].D))
     twist = tuple(np.array(x) for x in twist)
     modal_D = np.array([drift(shape) for shape in modes.shapes])
     modal_R, modal_W = [], []
@@ -294,6 +346,8 @@ def _spectra(settings, engine, modes, recovery, statics, cases, static, piers, d
         order = np.argsort(-levels)
         steps = np.zeros(len(levels))
         steps[order] = np.diff(story_torque[order], prepend=0.0)
+        if not len(levels):
+            steps = np.zeros(1)
         tU, tF, tR, tW, tD = (np.abs(np.einsum("f,f...->...", steps, x)) for x in twist)
         story = np.zeros((len(levels), 3))
         for k, z in enumerate(levels):

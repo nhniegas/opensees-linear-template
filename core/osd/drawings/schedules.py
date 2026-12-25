@@ -372,15 +372,33 @@ def steel_pages(steel, building, folder: Path, area: tuple[float, float], order:
     blocks = []
     for story in order:
         for kind, label in (("column", "STEEL COLUMN"), ("beam", "STEEL BEAM"), ("brace", "STEEL BRACE")):
-            names = sorted((n for n, d in steel.demands.items() if d.story == story and d.kind == kind), key=natural_key)
+            names = sorted((n for n, d in steel.demands.items() if d.story == story and d.kind == kind and not d.truss), key=natural_key)
             blocks.append((story, f"{story} {label} SCHEDULE", [cells(n) for n in names]))
     pages = _tables(blocks, STEEL_COLUMNS, 5, "END FORCES, LRFD (kN, kN-m)", folder, area, "steel schedule", "STEEL MEMBER SCHEDULE")
+    if building.trusses:
+        blocks = [(story, f"{story} TRUSS MEMBER SCHEDULE", [_truss_cells(steel, building, n) for t in sorted(
+            building.trusses.values(), key=lambda t: natural_key(t.name)) if t.story == story for n in t.names]) for story in order]
+        pages += _tables(blocks, TRUSS_COLUMNS, 5, "LARGEST FORCES, LRFD (kN, kN-m)", folder, area, "truss schedule", "TRUSS MEMBER SCHEDULE")
     t = steel.connections
     if t is not None and len(t):
         blocks = [(story, f"{story} SEISMIC CONNECTION FORCES", _connections(t[t["Story"] == story], building)) for story in order]
         pages += _tables(blocks, CONNECTION_COLUMNS, 3, "REQUIRED STRENGTH, LRFD (kN, kN-m)", folder, area, "steel connections",
                          "SEISMIC CONNECTION FORCES")
     return pages
+
+
+TRUSS_COLUMNS = (("MARK", 30.0), ("SHAPE", 44.0), ("STEEL", 20.0), ("LENGTH", 20.0), ("FILLERS", 34.0), ("COMP", 20.0), ("TENS", 20.0),
+                 ("V2", 18.0), ("M3", 18.0))
+
+
+def _truss_cells(steel, building, name: str) -> list:
+    """A truss member with the largest forces along it: the axial force of a chord is largest at the middle of the truss."""
+    d, c = steel.demands[name], steel.checks[name]
+    s, F = building.sections[d.section], d.forces
+    q = c.values.get("stitches")
+    fillers = "-" if q is None else "NONE" if not q["n"] else f"{q['n']} PER PANEL" if d.kind == "beam" else f"{q['n']} AT {q['a']:.0f}"
+    forces = max(-F[..., 0].min(), 0.0) / 1e3, max(F[..., 0].max(), 0.0) / 1e3, abs(F[..., 1]).max() / 1e3, abs(F[..., 5]).max() / 1e6
+    return [name, s.shape.name, s.material, f"{d.length:.0f}", fillers, *(f"{v:.0f}" if v >= 0.5 else "-" for v in forces)]
 
 
 CONNECTION_COLUMNS = (("MARK", 30.0), ("SHAPE", 40.0), ("AT", 26.0), ("TENS", 20.0), ("COMP", 20.0), ("SHEAR", 20.0), ("M3", 20.0),

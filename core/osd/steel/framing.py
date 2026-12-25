@@ -107,7 +107,7 @@ class Framing:
 
     def cut_in_line(self, name: str) -> str:
         """The beam that only continues this one, with nothing else at the joint: the two are one beam in truth."""
-        for end in (0, -1):
+        for end in (0, -1) if not self.b.frames[name].truss else ():
             node = self.nodes[name][end][0]
             others = {g for g in self.at[node] - {name} if self.b.frames[g].kind != "brace"}
             if self._fixed(node) or len(others) != 1:
@@ -129,6 +129,35 @@ class Framing:
         if any(node not in (self.nodes[g][0][0], self.nodes[g][-1][0]) for g in self._beams_at(node, name)):
             return True
         return shear > 0 if end else shear < 0
+
+    # ---- trusses ----
+    def _holds_chord(self, node: int, u: np.ndarray, truss: str) -> bool:
+        """Whether a joint of a chord is kept from moving out of the plane of its truss."""
+        across = np.array([-u[1], u[0]]) / max(np.hypot(u[0], u[1]), 1e-9)
+        others = [g for g in self.at[node] if self.b.frames[g].truss != truss]
+        return self._fixed(node) or any(self.b.frames[g].kind == "column" or abs(float(
+            self.direction(g, node)[:2] @ across)) >= ACROSS for g in others)
+
+    def chord(self, f, slab_holds: bool) -> Bracing:
+        """In the plane of the truss a chord buckles between its joints, out of it between the members of others that meet it
+        at 30 degrees or more. Its line runs over the ridge."""
+        own = [self.b.frames[n] for n in self.b.trusses[f.truss].members[f.part]]
+        base, places, start = 0.0, [0.0], 0.0
+        for g in own:
+            if g.name == f.name:
+                start = base
+            places += [base + s for n, s in self.nodes[g.name] if self._holds_chord(n, self.direction(g.name, n), f.truss)]
+            base += g.length
+        places = sorted({round(p, 3) for p in [*places, base]})
+        end = start + f.length
+        near = [(a, b) for a, b in zip(places, places[1:]) if b > start + 1.0 and a < end - 1.0]
+        inside = [a - start for a, _ in near] + [near[-1][1] - start]
+        panels = _widest([s for _, s in self.nodes[f.name]])
+        held = f.part == "top" and slab_holds and self.under_slab(f)
+        loose = [self.nodes[g.name][k][0] for g, k in ((own[0], 0), (own[-1], -1))]
+        loose = [n for n in loose if not self._holds_chord(n, self.direction(own[0].name if n == loose[0] else own[-1].name, n), f.truss)]
+        notes = ["nothing in the model holds the end of this chord sideways: taken as held there"] if loose else []
+        return Bracing(panels, panels if held else max(b - a for a, b in near), inside, inside, held, notes=notes)
 
     def beam(self, f, slab_holds: bool) -> Bracing:
         inside = [0.0, *self.crossed(f.name), f.length]
@@ -179,7 +208,7 @@ class Framing:
         return Bracing(_widest(inside), f.length, [0.0, f.length], [0.0, f.length])
 
     def of(self, f, slab_holds: bool) -> Bracing:
-        return self.beam(f, slab_holds) if f.kind == "beam" else self.brace(f) if f.kind == "brace" else self.column(f)
+        return self.chord(f, slab_holds) if f.chord else self.beam(f, slab_holds) if f.kind == "beam" else self.brace(f) if f.kind == "brace" else self.column(f)
 
 
 def _widest(places) -> float:
