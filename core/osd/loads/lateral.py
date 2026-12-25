@@ -176,6 +176,10 @@ def w_top(w: Wind, stories) -> float:
     return next((z for z, name in stories if name == w.top), -math.inf)
 
 
+LATERAL_WIND = ("WX", "WY")             # patterns whose wind blows both ways in the combinations
+ROOF_WIND = ("WUP", "WDOWN")            # and those that act as given: suction on a roof, pressure on a roof
+
+
 def wind_steps(w: Wind, floors, base: float, stories=()) -> list[tuple[str, np.ndarray]]:
     """The twelve load steps of ETABS "Create All" (ASCE 7-10 Figure 27.4-8 Cases 1 to 4):
     (description, (floors, 3) forces about the centres of mass). ``stories``: (elevation, name)."""

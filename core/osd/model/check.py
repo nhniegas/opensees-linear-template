@@ -8,6 +8,7 @@ import numpy as np
 import shapely
 
 from osd.loads.gravity import PatternLoads
+from osd.loads.lateral import LATERAL_WIND, ROOF_WIND
 from osd.loads.panels import slab_strips
 from osd.model.building import Building
 from osd.model.mesh import build_mesh, near_misses
@@ -149,11 +150,40 @@ def _trusses(b: Building, mesh) -> list[tuple[str, str]]:
     return out
 
 
+def _roof_wind(b: Building, loads: PatternLoads) -> list[tuple[str, str]]:
+    """Wind on roofs: up in WUP, down in WDOWN, and none in WX and WY, which the combinations take with both signs."""
+    out, net = [], {}
+    for name, p in b.patterns.items():
+        if p.kind != "Wind":
+            if name in (*LATERAL_WIND, *ROOF_WIND):
+                out.append(("FAIL", f"pattern {name} is of the kind {p.kind}: the combinations take it as wind, give it the kind Wind"))
+            continue
+        z = np.asarray(loads.lumped.get(name, 0.0)) - loads.direct.get(name, np.zeros((len(loads.mesh.xyz), 6)))[:, 2]      # down
+        up, down = float(-z[z < 0].sum()) / 1e3, float(z[z > 0].sum()) / 1e3
+        if name in ROOF_WIND:
+            net[name] = down - up
+        elif name in LATERAL_WIND:
+            if up + down > 1.0:
+                out.append(("WARN", f"pattern {name} has wind on a roof ({up:.0f} kN up, {down:.0f} kN down): the combinations take {name} with both "
+                                    "signs, so it also acts the other way. Give the roof its wind in WUP (up) and WDOWN (down)"))
+        elif up + down > 0 or np.abs(loads.direct.get(name, 0.0)).max() > 0 or loads.pieces.get(name):
+            out.append(("WARN", f"pattern {name} is wind, but in no combination: only {', '.join((*LATERAL_WIND, *ROOF_WIND))} are"))
+    if net.get("WUP", 0.0) > 1e-3:
+        out.append(("FAIL", f"pattern WUP pushes the roof down by {net['WUP']:.1f} kN: suction has a negative sign"))
+    if net.get("WDOWN", 0.0) < -1e-3:
+        out.append(("FAIL", f"pattern WDOWN lifts the roof by {-net['WDOWN']:.1f} kN: pressure has a positive sign"))
+    if net.get("WUP") and not net.get("WDOWN"):
+        out.append(("WARN", "the roof has wind suction (WUP) and no wind pressure (WDOWN). Purlins and sheets need at least 0.77 kPa each way "
+                            "(NSCP 207E.2.2), and a sloping roof can have pressure on its frames too (NSCP Figure 207B.4-1, note 3)"))
+    return out
+
+
 def check_model(b: Building) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     mesh = build_mesh(b)
     loads = PatternLoads(mesh)
     out += [("WARN", w) for w in loads.warnings]
+    out += _roof_wind(b, loads)
     for gap, beam, other in near_misses(b):
         out.append(("WARN", f"beam {beam} stops {gap} mm from {other}: they are not connected"))
     out += _column_lines(b)

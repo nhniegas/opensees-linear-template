@@ -158,7 +158,7 @@ def roof(section="LC_150X50X20X2.3_G", angle=0.0, continuous=False, **steel):
     b.steel("G", 248, 400)
     b.section("CR", "C", 400, 400)
     b.section("GX", "C", 400, 300)
-    for n, kind in (("D", "Dead"), ("LR", "Roof Live"), ("WX", "Wind")):
+    for n, kind in (("D", "Dead"), ("LR", "Roof Live"), ("WUP", "Wind")):
         b.pattern(n, kind)
     for y in (0, 6000, 12000):
         for x in (0, 3000):
@@ -168,7 +168,7 @@ def roof(section="LC_150X50X20X2.3_G", angle=0.0, continuous=False, **steel):
     names = ["P"] if continuous else ["P1", "P2"]
     for k, n in enumerate(names):
         b.beam(n, (1500, 6000 * k), (1500, 12000 if continuous else 6000 * k + 6000), "RF", section, pinned=True, angle=angle)
-        for pattern, w in (("D", 0.2), ("LR", 0.4), ("WX", -0.7)):
+        for pattern, w in (("D", 0.2), ("LR", 0.4), ("WUP", -0.7)):
             b.line_load(n, pattern, w)
     return analyze(b, Settings()), DesignOptions(steel=steel or None)
 
@@ -253,6 +253,6 @@ def test_a_load_that_etabs_leaves_out_is_reported():
 
     a, _ = roof()
     base = pd.DataFrame([{"OutputCase": c.name, "StepNumber": None, "FX": 0.0, "FY": 0.0,
-                          "FZ": 0.0 if c.name == "WX" else float(c.R.sum(axis=0)[2])} for c in a.cases])
+                          "FZ": 0.0 if c.name == "WUP" else float(c.R.sum(axis=0)[2])} for c in a.cases])
     t = global_report(a, {"Base Reactions": base}).set_index("result")["%"]
-    assert t["D FZ, kN"] < 1e-6 and t["WX FZ, kN"] > 100
+    assert t["D FZ, kN"] < 1e-6 and t["WUP FZ, kN"] > 100

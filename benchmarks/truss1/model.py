@@ -22,7 +22,7 @@ def build(sizes: dict[str, str] | None = None) -> Building:
     b.pattern("SIDL", "Super Dead")
     b.pattern("LIVE", "Reducible Live")
     b.pattern("LIVEROOF", "Roof Live")
-    b.pattern("WX", "Wind")
+    b.pattern("WUP", "Wind")
     b.mass_source = {"SELFWEIGHT": 1, "SIDL": 1}
     b.pdelta = {"SELFWEIGHT": 1, "SIDL": 1, "LIVE": 0.5}
 
@@ -57,7 +57,7 @@ def build(sizes: dict[str, str] | None = None) -> Building:
         wide = BAY / 2 if outer else BAY
         b.truss_load(f"RT{n}", "SIDL", 0.4e-3 * wide)
         b.truss_load(f"RT{n}", "LIVEROOF", 0.8e-3 * wide)
-        b.truss_load(f"RT{n}", "WX", -1.2e-3 * wide)
+        b.truss_load(f"RT{n}", "WUP", -1.2e-3 * wide)
     for k in range(9):
         x, _, z = b.truss_joint("RT1", k)
         for q, (y1, y2) in enumerate(("12", "23"), 1):

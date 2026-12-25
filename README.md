@@ -148,7 +148,8 @@ b.truss("RT1", ("A", "1"), ("B", "1"), "RD", "2L_100X75X8X10_A36", "2L_90X90X8X1
         depth=800, panels=8, rise=1500, size=size)                                      # kind="pratt", "howe" or "warren"
 b.truss("FT1", (0, 3000), (15000, 3000), "2F", TOP, BOTTOM, WEB, depth=1000, panels=10, kind="warren", bearing="top")
 b.truss_load("RT1", "LIVEROOF", 2.4)                                                    # N per mm of plan, at the joints
-b.pattern("WX", "Wind"); b.truss_load("RT1", "WX", -3.6)                                # uplift
+b.pattern("WUP", "Wind"); b.truss_load("RT1", "WUP", -3.6)                              # wind lifts the roof
+b.pattern("WDOWN", "Wind"); b.truss_load("RT1", "WDOWN", 2.3)                           # wind presses it down
 b.beam("RDP-1", b.truss_joint("RT1", 2)[:2], b.truss_joint("RT2", 2)[:2], "RD", "W6X15_A992", pinned=True,
        elevation=b.truss_joint("RT1", 2)[2])                                            # a purlin between two trusses
 b.brace("RDX-1", low[:2], high[:2], "RD", "HSS3X3X1/4_A36", bottom=low[2], top=high[2]) # bracing in the plane of the roof
@@ -168,10 +169,13 @@ truss has its elevation in the drawings (trusses that are alike share one) and i
   marked HOLD.
 - **Two angles** get as many connectors as NSCP 505.6.2 asks. The sheet of each member says how many.
 - **A chord in a rigid floor** shows no axial force in a linear analysis, here and in ETABS. Here it is found from the webs.
-- **Wind**: the calculated wind pushes only at rigid floors. Give the wind on a roof or a shed as loads in patterns `WX` and `WY`.
+- **Wind**: the calculated wind pushes only at rigid floors. Give the wind on the walls of a shed as loads in patterns `WX`
+  and `WY`, and the wind on a roof in `WUP` and `WDOWN`.
 - Each truss has one span. The warping of open shapes under torsion is left out for angles and channels.
-- **Wind loads that the model gives** in `WX` and `WY` are combined with both signs, as the wind on a building is. Roof uplift
-  then also pushes down in some combinations, which is on the safe side.
+- **Which way the wind acts.** `WX` and `WY` blow both ways, so the combinations take them with both signs. `WUP` only lifts and
+  `WDOWN` only presses. Each combination with wind is there without the roof wind, with `WUP` and with `WDOWN`; the wind drift
+  combinations leave them out. Purlins and sheets need at least 0.77 kPa each way (NSCP 207E.2.2), so a roof needs both patterns.
+  `osd check` warns when `WDOWN` is missing, and when `WX` or `WY` has wind on a roof.
 
 ### Cold-formed purlins
 
@@ -179,7 +183,8 @@ truss has its elevation in the drawings (trusses that are alike share one) and i
 b.steel("G", 275, 400)                                                                  # Fy, Fu of the coil in MPa
 x, y, z = b.truss_joint("RT1", 2)
 b.beam("RP-1", (x, 0), (x, 6000), "RD", "LC_200X65X20X2.3_G", elevation=z, pinned=True, angle=-9.5)     # turned with the roof
-b.line_load("RP-1", "SDL", 0.27); b.line_load("RP-1", "LIVEROOF", 1.35); b.line_load("RP-1", "WX", -1.8)
+b.line_load("RP-1", "SDL", 0.27); b.line_load("RP-1", "LIVEROOF", 1.35); b.line_load("RP-1", "WUP", -1.8)
+b.line_load("RP-1", "WDOWN", 1.2)
 ```
 
 `LC_` and `LZ_` are checked to Part 3 of NSCP Chapter 5 (Sections 551 to 554, AISI S100-2007), LRFD: effective widths, yielding,
@@ -299,7 +304,7 @@ What differs, and why:
 - **Pinned purlins on trusses.** ETABS puts the pin at the face of the chord, here it is at the joint: on a trial shed the
   moment of a 6 m purlin is 4.7 % larger here (the clear length is 5.86 m).
 - **Wind** on stories without a diaphragm is lost in ETABS; here it goes to the floors.
-- **Wind loads of the model in a pattern that also has automatic wind** (roof uplift in `WX`) are lost in ETABS; here both act.
+- **Wind loads of the model in a pattern that also has automatic wind** are lost in ETABS; here both act. Roof wind in `WUP` and `WDOWN` is kept.
   `osd compare` lists these cases as different.
 - **Leeward wind pressure** on floors of different plan. ETABS takes the largest leeward Cp of all floors for every floor; here
   each floor has its own (one building: 5.6 % less wind along Y). NSCP Figure 207B.4-1 does not say which.

@@ -275,12 +275,13 @@ def analyze(b: Building, settings: Settings, log=lambda text: None) -> Analysis:
         top = max((f.z for f in engine.floors), default=b.base)
         crown = max(engine.xyz[:, 2])
         if not engine.floors and not given:
-            log("WARNING no wind on the building: it has no floor to push at. Give the wind as loads in patterns WX and WY of the model")
+            log("WARNING no wind on the building: it has no floor to push at. Give the wind as loads in patterns WX and WY "
+                "of the model, that on a roof in WUP and WDOWN")
         elif not engine.floors and len(given) < len(settings.wind_cases) + 1:
             log(f"WARNING the only wind is that of the loads in {', '.join(given)}: the building has no floor that the calculated wind pushes at")
         elif crown > top + 1000.0:
             log(f"WARNING the calculated wind stops at the top floor, {(crown - top) / 1e3:.1f} m under the highest joint: give the wind on what "
-                "is above as loads in the pattern WX or WY of the model")
+                "is above as loads in the patterns WX and WY of the model, that on a roof in WUP and WDOWN")
     for name in given:
         if not any(c.name == name for c in cases):
             static(name, loads.nodal[name], None, loads.pieces[name])

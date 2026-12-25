@@ -12,6 +12,7 @@ import pandas as pd
 from osd import paths  # noqa: F401 - puts the sdt copy on the path
 from osd.design.curved import TABLE as CURVED
 from osd.design.curved import curved_table, finish_beams, joint_tables, plain_names
+from osd.loads.lateral import LATERAL_WIND, ROOF_WIND
 from osd.results.connector import ModelTables
 from osd.steel.members import SteelOptions, design_steel, without_steel
 
@@ -114,6 +115,36 @@ def pattern_kinds(analysis) -> dict[str, str]:
     return kinds
 
 
+def with_roof_wind(built: list, known: set[str]) -> list:
+    """The combinations with the wind on the roof, up (``WUP``) and down (``WDOWN``), each in its own direction only. The wind
+    along X and Y blows both ways: each of its combinations is there without the roof, with it up and with it down. With no
+    ``WX`` or ``WY`` the roof has combinations of its own. The wind drift combinations stay as they are."""
+    from etabs_api.workflows.load_combinations import WIND_DRIFT_SET, Combination
+
+    roof, lateral = [n for n in ROOF_WIND if n in known], [n for n in LATERAL_WIND if n in known]
+    if not roof:
+        return built
+    out, made = [], {}
+    for c in built:
+        if c.envelope:
+            c.combos = [(n, f) for name, f in c.combos for n in (name, *made.get(name, ()))]
+        out.append(c)
+        blown = [(n, f) for n, f in c.cases if n in LATERAL_WIND]
+        if c.envelope or not blown or c.name.startswith(WIND_DRIFT_SET):
+            continue
+        (case, factor), rest = blown[0], [x for x in c.cases if x[0] not in LATERAL_WIND]
+        for r in roof:
+            if case in lateral:
+                name, cases = f"{c.name} + {c.name.split()[-2]} {r}", [*c.cases, (r, abs(factor))]
+            elif not lateral and case == LATERAL_WIND[0] and factor > 0:
+                name, cases = c.name.removesuffix(case) + r, [*rest, (r, factor)]
+            else:
+                continue
+            out.append(Combination(name, False, cases, list(c.combos), c.design))
+            made.setdefault(c.name, []).append(name)
+    return out
+
+
 def combinations(analysis, options: DesignOptions) -> list:
     """The NSCP load combinations of the run. One with a case that was not run is left out."""
     from etabs_api.workflows.load_combinations import build_combinations
@@ -122,7 +153,7 @@ def combinations(analysis, options: DesignOptions) -> list:
     built = build_combinations(pattern_kinds(analysis), s.ca if s else 0.0, s.importance if s else 1.0,
                                rho=options.rho, full_live=options.full_live)
     known, kept = set(analysis.names()), []
-    for c in built:
+    for c in with_roof_wind(built, known):
         if c.envelope:
             c.combos = [(n, f) for n, f in c.combos if n in known]
         if (c.cases or c.combos) and all(n in known for n, _ in [*c.cases, *c.combos]):

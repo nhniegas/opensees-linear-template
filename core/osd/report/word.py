@@ -382,7 +382,7 @@ def _combinations(r: Report, c: _Content) -> None:
         found_number = re.match(r"(\D+\d+)\s+(.*)", name)
         number, words = found_number.groups() if found_number else (name, "")
         words = re.sub(r"\b(EQ|RSA)\d+", r"\1", words)
-        found[number, re.sub(r"[+-] (\d\.\d+ W\w+)", "\u00b1 \\1", words)] += 1
+        found[number, re.sub(r"[+-] (\d\.\d+ W[XY])\b", "\u00b1 \\1", words)] += 1
     q = c.settings.seismic
     r.table(["No.", "Combination", "Number"], [[k[0], k[1], str(n)] for k, n in found.items()], [14, 70, 16],
             "Strength combinations (NSCP 203.3)", right=(2,),

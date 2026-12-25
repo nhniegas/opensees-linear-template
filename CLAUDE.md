@@ -10,7 +10,8 @@ This is either the **master template** (it has `tools/` and `benchmarks/`) or a 
    `B_...` (secondary beam), `FTB_...` (tie beam), `W18X50_A992` (steel: shape_material),
    `2L_100X75X8X10_A36`, `L_90X90X8_A36`, `CH_200X75X9X12_A36` (angles and channels), `LC_150X50X20X2.3_G`, `LZ_200X65X20X2_G` (cold-formed purlins: depth, flange, lip,
    thickness; how they are held: `purlins` in `design.yaml`). Trusses: `b.truss(...)`, their loads
-   `b.truss_load(...)`, places for purlins `b.truss_joint(...)`. Brace a roof in its plane; give its wind in `WX` and `WY`.
+   `b.truss_load(...)`, places for purlins `b.truss_joint(...)`. Brace a roof in its plane; give its wind in `WUP` (up) and
+   `WDOWN` (down), each acting one way only, and the wind on the walls of a shed in `WX` and `WY`.
    Steel diagonals: `b.brace(...)`. The rules their frames follow come from `system` in `criteria.yaml`.
 3. `osd check`, then `osd analyze`. Settle every FAIL and read every WARN before designing.
 4. `osd design`. Read `output/results/irregularity.txt`: the types listed "for the engineer to judge" are the engineer's.
