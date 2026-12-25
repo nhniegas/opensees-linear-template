@@ -8,7 +8,8 @@ This is either the **master template** (it has `tools/` and `benchmarks/`) or a 
 2. Write the building in `job/model.py`. Every size goes through `sizes`. Coordinates in mm, forces in N, pressures in N/mm2.
    Section names tell the loop their size: `CR_600X600_C04_G60`, `C_700_C04_G60` (round), `G_300X500_...` (girder),
    `B_...` (secondary beam), `FTB_...` (tie beam), `W18X50_A992` (steel: shape_material),
-   `2L_100X75X8X10_A36`, `L_90X90X8_A36`, `CH_200X75X9X12_A36` (angles and channels). Trusses: `b.truss(...)`, their loads
+   `2L_100X75X8X10_A36`, `L_90X90X8_A36`, `CH_200X75X9X12_A36` (angles and channels), `LC_150X50X20X2.3_G`, `LZ_200X65X20X2_G` (cold-formed purlins: depth, flange, lip,
+   thickness; how they are held: `purlins` in `design.yaml`). Trusses: `b.truss(...)`, their loads
    `b.truss_load(...)`, places for purlins `b.truss_joint(...)`. Brace a roof in its plane; give its wind in `WX` and `WY`.
    Steel diagonals: `b.brace(...)`. The rules their frames follow come from `system` in `criteria.yaml`.
 3. `osd check`, then `osd analyze`. Settle every FAIL and read every WARN before designing.
@@ -42,7 +43,7 @@ Rules:
 | `core/osd/results` | story results, drift, and the tables sdt reads as if from ETABS |
 | `core/osd/design`, `irregularity`, `loop` | design with the sdt rules |
 | `core/osd/model/truss.py`, `drawings/trusses.py` | the layouts of a truss, its sheets |
-| `core/osd/steel` | steel shapes, the strengths of NSCP chapter 5, bracing, member checks; `seismic`, `frames`: Part 2A; `stability` |
+| `core/osd/steel` | steel shapes, the strengths of NSCP chapter 5, bracing, member checks; `seismic`, `frames`: Part 2A; `stability`; `cold`, `purlins`: cold-formed C and Z |
 | `core/osd/viz`, `report`, `drawings`, `batch` | output |
 | `core/osd/review` | the review page: data, page and its arithmetic (`calc.js`), marks |
 | `core/osd/etabs` | the verification model and the comparison |

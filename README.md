@@ -3,7 +3,7 @@
 Linear static and response spectrum analysis of reinforced concrete and steel buildings in OpenSeesPy, with member design to
 **NSCP 2015**: from a building written in Python to the report and the drawings, without ETABS.
 
-It covers concrete frames and shear walls, steel members (wide-flange, tube, angle and channel), steel moment frames and
+It covers concrete frames and shear walls, steel members (wide-flange, tube, angle, channel, cold-formed purlins), steel moment frames and
 braced frames, trusses, curved beams, membrane slabs and rigid diaphragms. The design rules for concrete are those of
 [structural-design-toolkit](https://github.com/nhniegas/structural-design-toolkit) (sdt), copied unchanged into
 `core/sdt`. ETABS is used only to check the template; a job does not need it.
@@ -117,6 +117,7 @@ b.curved_beam("2FGX-3", ("C", "2"), ("D", "2"), "2F", "W24X146_A992", through=(1
 | one angle | `L4X4X1/4`, or in mm, legs x thickness: `L_100X75X8` |
 | two angles, the first leg back to back, and the gap | `2L4X4X1/4X3/8`, `2L_100X75X8X10` |
 | channel | `C8X11.5`, `MC8X20`, or in mm: `CH_200X75X9X12` |
+| cold-formed C or Z with lips, depth x flange x lip x thickness | `LC_150X50X20X2.3`, `LZ_200X65X20X2` (see purlins below) |
 
 `osd design` checks each member to NSCP Chapter 5 (AISC 360-10), LRFD: local buckling, compression with slender elements,
 tension, bending about both axes with lateral-torsional buckling, shear, axial force with bending, deflection, and torsion
@@ -169,6 +170,42 @@ truss has its elevation in the drawings (trusses that are alike share one) and i
 - **A chord in a rigid floor** shows no axial force in a linear analysis, here and in ETABS. Here it is found from the webs.
 - **Wind**: the calculated wind pushes only at rigid floors. Give the wind on a roof or a shed as loads in patterns `WX` and `WY`.
 - Each truss has one span. The warping of open shapes under torsion is left out for angles and channels.
+- **Wind loads that the model gives** in `WX` and `WY` are combined with both signs, as the wind on a building is. Roof uplift
+  then also pushes down in some combinations, which is on the safe side.
+
+### Cold-formed purlins
+
+```python
+b.steel("G", 275, 400)                                                                  # Fy, Fu of the coil in MPa
+x, y, z = b.truss_joint("RT1", 2)
+b.beam("RP-1", (x, 0), (x, 6000), "RD", "LC_200X65X20X2.3_G", elevation=z, pinned=True, angle=-9.5)     # turned with the roof
+b.line_load("RP-1", "SDL", 0.27); b.line_load("RP-1", "LIVEROOF", 1.35); b.line_load("RP-1", "WX", -1.8)
+```
+
+`LC_` and `LZ_` are checked to Part 3 of NSCP Chapter 5 (Sections 551 to 554, AISI S100-2007), LRFD: effective widths, yielding,
+lateral-torsional and distortional buckling, shear, bending with shear, web crippling, compression, axial force with bending, and
+deflection with the effective section. The properties, effective sections and strengths are those of the examples in the AISI
+Cold-Formed Steel Design Manual. NSCP has misprints in some equations: `core/osd/steel/cold.py` says how they are read.
+
+What holds a purlin is not in the model. Say it under `steel: purlins` in `design.yaml`, for all of them or by member:
+
+| Value | At the start | What it does |
+|---|---|---|
+| `sheathing` | `none` | `through_fastened`: the roof sheets hold the upper flange. Under uplift the strength is `R Se Fy` (NSCP 554.6.1.1) |
+| `sag_rods` | 0 | the weak-axis moment is that of a beam over the rods |
+| `lap` | 0 | over an inner support, each side: both purlins work together there |
+| `bearing` | 0 | length of the support under the flange, for web crippling; 0: the web hangs from a cleat |
+| `insulation`, `k_phi` | 0 | less strength under uplift; stiffness of the sheets against distortional buckling |
+
+- **The uplift rule has limits**: depth / flange 2.8 to 4.5, depth / t 60 to 170, depth up to 295 mm, Fy up to 410 MPa, laps of
+  1.5 depths over inner supports. `LC_150X65X20X2.3` is outside (2.31), `LC_150X50X20X2.3` is inside. Outside, the lower
+  flange counts as free between the supports: brace it and give `Lb` under `members`. The conditions on sheets and screws are
+  listed with each member, for the engineer to confirm.
+- `angle` turns a purlin with the roof: positive turns its top towards local 3. For a member along +Y that is +X.
+- Lapped purlins are one line in the analysis, without the extra stiffness of the laps.
+- **Not covered**: twisting by a load beside the shear centre, the forces of the braces (NSCP 554.3.2), the anchorage of the roof
+  against sliding down (NSCP 554.6.3.1), sag rods and cleats, holes in the web, shapes without lips, fatigue.
+- `osd loop` takes the purlins from the list `beams`, C from C and Z from Z.
 
 ### Steel frames for the earthquake
 
@@ -259,7 +296,11 @@ What differs, and why:
 - **Period cap.** ETABS with typed Ca and Cv caps T at 1.4 TA in some models and 1.3 TA in others. Here NSCP 208.5.2.2
   applies: 1.3 TA in Zone 4.
 - **Drift forces.** ETABS leaves out the least base shears, as NSCP 208.6.5.2 allows; here they are kept.
+- **Pinned purlins on trusses.** ETABS puts the pin at the face of the chord, here it is at the joint: on a trial shed the
+  moment of a 6 m purlin is 4.7 % larger here (the clear length is 5.86 m).
 - **Wind** on stories without a diaphragm is lost in ETABS; here it goes to the floors.
+- **Wind loads of the model in a pattern that also has automatic wind** (roof uplift in `WX`) are lost in ETABS; here both act.
+  `osd compare` lists these cases as different.
 - **Leeward wind pressure** on floors of different plan. ETABS takes the largest leeward Cp of all floors for every floor; here
   each floor has its own (one building: 5.6 % less wind along Y). NSCP Figure 207B.4-1 does not say which.
 
@@ -285,7 +326,7 @@ table and the loop give the use of the **section's limits** (most steel, most sh
 
 ## Not covered
 
-Steel connections, cold-formed purlins, space trusses, slabs as shells, foundations (reactions are given), nonlinear analysis, search for the cheapest frame. Slab panels
+Steel connections, composite beams, space trusses, slabs as shells, foundations (reactions are given), nonlinear analysis, search for the cheapest frame. Slab panels
 are designed whole: the slab around an opening is detailed by hand. The least wind load of NSCP 207B.4.7 is compared in the
 report, not run as a load case.
 

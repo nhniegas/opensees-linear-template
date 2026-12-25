@@ -21,6 +21,7 @@ from osd.analysis.run import Analysis, Settings, analyze
 from osd.design.members import DesignOptions, MemberDesign, design_members
 from osd.loads.lateral import Seismic, Wind
 from osd.results.drift import DriftOptions, check_drift
+from osd.steel.shapes import COLD
 
 KPH_PER_MPH = 1.609344
 
@@ -156,10 +157,13 @@ class Job:
         """The lines of the job's yaml files whose comment says HOLD, as holds: they go on the sheets and in the report."""
         out = []
         for name in ("criteria.yaml", "design.yaml"):
-            path, part = self.folder / name, ""
+            path, part, block = self.folder / name, "", ""
             for line in path.read_text("utf-8").splitlines() if path.exists() else []:
                 part = line.split(":")[0] if re.match(r"\w", line) else part
+                block = line.split(":")[0].strip() if re.match(r" {0,2}\w", line) else block
                 if part == "steel" and not self.has_steel:      # nothing in the model to confirm it for
+                    continue
+                if part == "steel" and block == "purlins" and not self.has_cold:
                     continue
                 found = re.match(r"^\s*(\w+)\s*:\s*([^#]+?)\s*#\s*HOLD\b[\s:-]*(.*)$", line)
                 if found:
@@ -169,9 +173,11 @@ class Job:
 
     # ---- walls: the piers carry the names sdt gives the legs, in every command: rho and the wall design read them ----
     has_steel = False                       # the building read last has steel members
+    has_cold = False                        # and cold-formed ones
 
     def _named(self, building):
-        self.has_steel = any(building.sections[f.section].steel for f in building.frames.values())
+        steel = [s for s in (building.sections[f.section] for f in building.frames.values()) if s.steel]
+        self.has_steel, self.has_cold = bool(steel), any(s.shape.kind in COLD for s in steel)
         if building.walls:
             from osd.loop.walls import label_legs
             label_legs(building)

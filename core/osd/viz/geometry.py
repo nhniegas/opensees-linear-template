@@ -8,6 +8,7 @@ import numpy as np
 from osd.model.building import Building, Frame
 from osd.model.curve import tangents
 from osd.model.member import axes
+from osd.steel.shapes import COLD
 
 ROUND = 20           # sides that stand for a circle
 
@@ -33,6 +34,9 @@ def _cap(n: int, kind: str = "") -> np.ndarray:
     """Triangles over the end of a section; of steel shapes in the order of ``Shape.outline``."""
     if kind in CAPS:
         return np.array(CAPS[kind])
+    if kind in COLD:                                      # a bent sheet: one side forth, the other back
+        k = np.arange(n // 2 - 1)
+        return np.concatenate([np.stack([k, k + 1, n - 2 - k], 1), np.stack([k, n - 2 - k, n - 1 - k], 1)])
     return np.array([[0, a, a + 1] for a in range(1, n - 1)])
 
 

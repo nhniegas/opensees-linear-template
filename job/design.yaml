@@ -32,10 +32,19 @@ steel:
                               #   least shear lag factor of NSCP 504.3.3, for a welded end; with bolts multiply it by An / Ag
   connectors: welded          # between the two angles of a pair: welded (or pretensioned bolts), or snug (NSCP 505.6)
   target_ratio: 1.0           # largest strength ratio
+  # Purlins and girts of cold-formed C and Z (LC_, LZ_), NSCP Sections 551 to 554; one member or a pattern can differ under members
+  purlins:
+    sheathing: none           # HOLD - through_fastened: roof or wall sheets screwed to the upper flange hold it (NSCP 554.6.1)
+    sag_rods: 0               # HOLD - in each span; they hold the purlin sideways for its weak-axis bending
+    lap: 0                    # HOLD - mm each side of an inner support, of purlins that go on over it
+    bearing: 0                # HOLD - mm of support under the flange bolted to it; 0: hung by its web from a cleat, no web crippling
+    insulation: 0             # mm between the sheets and the flange
+    k_phi: 0                  # stiffness of the sheets against turning of the flange, N-mm/rad per mm (NSCP 553.3.1.4); 0: not counted
   members: {}                 # what differs from the model or from the values here, by member or pattern of names, e.g.
                               #   2F-C1: {Kx: 1.2, Ky: 1.0, Lx: 4000, Ly: 4000}, "2FGX-*": {Lb: 2000, Cb: 1.0}   (mm)
                               #   "T1-D*": {leg: short, net_area: 0.75}   one angle: the leg connected (long, short, centroid; NSCP 505.5)
                               #   T1-TC: {Ly: 1500, stitches: 2}          connectors of a pair of angles between two joints
+                              #   "RP-*": {Lb: 2000}, "WG-*": {sheathing: none, sag_rods: 2}         purlins with bridging, girts
   # Steel frames that carry the earthquake (NSCP Chapter 5, Part 2A; AISC 341)
   moment_frames: auto         # HOLD - SMRF, OMRF or none; auto: those of the system in criteria.yaml
   braced_frames: auto         # HOLD - SCBF, OCBF or none

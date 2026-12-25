@@ -594,11 +594,13 @@ void main() { vC = aC; gl_Position = item(aK).a > 0.0 ? uM * vec4(aP, 1.0) : vec
     const t = items[k], q = design(k), dim = (x1, y1, x2, y2, s, up) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#8a8a8a"/><text class="m" x="${(x1 + x2) / 2 + (up ? -4 : 0)}" y="${(y1 + y2) / 2 + (up ? 0 : 12)}" text-anchor="middle"${up ? ` transform="rotate(-90 ${(x1 + x2) / 2 - 4} ${(y1 + y2) / 2})"` : ""}>${s}</text>`;
     if (!q) return "<p>This member was not designed, so it has no bars yet.</p>";
     if (q.steel) {
-      const s = Math.min(260, wide - 70) / Math.max(t.w, t.d), W2 = t.w * s, H2 = t.d * s, x0 = 34, y0 = 8, X = x => x0 + W2 / 2 + x * s, Y = y => y0 + H2 / 2 - y * s, look = 'fill="#dfe6ee" stroke="#191919" stroke-width="1.4"';
+      const open = t.outline.length > 4, over = k => { const v = t.outline.map(p => p[k]); return [Math.min(...v), Math.max(...v)]; };
+      const [l, r] = open ? over(1) : [-t.w / 2, t.w / 2], [lo, hi] = open ? over(0) : [-t.d / 2, t.d / 2], wide2 = r - l, deep = hi - lo;
+      const s = Math.min(260, wide - 70) / Math.max(wide2, deep), W2 = wide2 * s, H2 = deep * s, x0 = 34, y0 = 8, X = x => x0 + (x - l) * s, Y = y => y0 + (hi - y) * s, look = 'fill="#dfe6ee" stroke="#191919" stroke-width="1.4"';
       const inner = (dx, dy) => t.round ? `<circle cx="${X(0)}" cy="${Y(0)}" r="${(t.d / 2 - dx) * s}" ${look}/>` : `<rect x="${X(-t.w / 2 + dx)}" y="${Y(t.d / 2 - dy)}" width="${W2 - 2 * dx * s}" height="${H2 - 2 * dy * s}" ${look}/>`;
-      const drawn = t.outline.length === 12 ? `<path d="M${t.outline.map(p => `${X(p[1]).toFixed(1)},${Y(p[0]).toFixed(1)}`).join("L")}Z" ${look}/>` : inner(0, 0) + inner(t.wall[0], t.wall[1]).replace("#dfe6ee", "#fff");
-      return `<h3>Section, to scale</h3><svg width="${W2 + 60}" height="${H2 + 34}">${drawn}${dim(x0, y0 + H2 + 6, x0 + W2, y0 + H2 + 6, num(t.w, 1))}${dim(x0 - 8, y0, x0 - 8, y0 + H2, num(t.d, 1), true)}</svg>
-        ${pairs([["Shape", t.size], ["Steel", `${t.mat}, Fy ${num(t.steel[0], 0)} MPa, Fu ${num(t.steel[1], 0)} MPa`], ["Web or wall", `${num(t.wall[0], 1)} mm`], ["Flange", t.outline.length === 12 ? `${num(t.wall[1], 1)} mm` : ""], ["Length", `${num(t.L / 1e3, 2)} m`]])}<p class="note">Without fillets. Connections are not designed: the table Steel end forces has the forces to design them for.</p>`;
+      const drawn = open ? `<path d="M${t.outline.map(p => `${X(p[1]).toFixed(1)},${Y(p[0]).toFixed(1)}`).join("L")}Z" ${look}/>` : inner(0, 0) + inner(t.wall[0], t.wall[1]).replace("#dfe6ee", "#fff");
+      return `<h3>Section, to scale</h3><svg width="${W2 + 60}" height="${H2 + 34}">${drawn}${dim(x0, y0 + H2 + 6, x0 + W2, y0 + H2 + 6, num(wide2, 1))}${dim(x0 - 8, y0, x0 - 8, y0 + H2, num(deep, 1), true)}</svg>
+        ${pairs([["Shape", t.size], ["Steel", `${t.mat}, Fy ${num(t.steel[0], 0)} MPa, Fu ${num(t.steel[1], 0)} MPa`], ["Web or wall", `${num(t.wall[0], 1)} mm`], ["Flange", open ? `${num(t.wall[1], 1)} mm` : ""], ["Length", `${num(t.L / 1e3, 2)} m`]])}<p class="note">Without fillets. Connections are not designed: the table Steel end forces has the forces to design them for.</p>`;
     }
     if (q.beam) {
       const b = q.beam, each = Math.min(180, (wide - 20) / 3), s = Math.min((each - 30) / t.w, 190 / t.d), bw = t.w * s, bh = t.d * s, H = bh + 68;

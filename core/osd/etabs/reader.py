@@ -18,6 +18,8 @@ Functions - Response Spectrum - User Defined|Frame Assignments - Section Propert
 Frame Assignments - Insertion Point|Frame Assignments - End Length Offsets|Frame Assignments - Local Axes
 Element Forces - Beams|Element Forces - Columns|Element Forces - Braces|Objects and Elements - Shells
 """.strip().replace("\n", "|").split("|")
+FLOORS = ("Mass Summary by Diaphragm", "Centers Of Mass And Rigidity", "Diaphragm Center Of Mass Displacements", "Diaphragm Forces",
+          "Story Drifts", "Story Max Over Avg Drifts", "Story Max Over Avg Displacements", "Story Stiffness")
 
 
 def read_model(connector, analyse: bool = True) -> dict:
@@ -34,8 +36,14 @@ def read_model(connector, analyse: bool = True) -> dict:
     cases = [str(n) for n in as_list(model.LoadCases.GetNameList(0, [])[1])]
     database.SetLoadCasesSelectedForDisplay(cases)
     database.SetLoadCombinationsSelectedForDisplay([])
-    out = {name: connector._read_database_table(name) for name in TABLES if name in available}
-    out["_missing"] = [name for name in TABLES if name not in available]
+    out = {}
+    for name in (n for n in TABLES if n in available):
+        try:
+            out[name] = connector._read_database_table(name)
+        except RuntimeError:                               # ETABS offers these for a building without a rigid floor too, then fails
+            if name not in FLOORS:
+                raise
+    out["_missing"] = [name for name in TABLES if name not in out]
     return out
 
 

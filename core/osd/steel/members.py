@@ -17,9 +17,9 @@ import pandas as pd
 from osd import paths  # noqa: F401 - puts the sdt copy on the path
 from osd.steel import nscp
 from osd.steel.frames import Frames, connection_table, fill_roles, joint_table
-from osd.steel.framing import Bracing, Framing
+from osd.steel.framing import Bracing, Framing, _widest
 from osd.steel.seismic import Role, member_checks, systems
-from osd.steel.shapes import OPEN, Shape, principal
+from osd.steel.shapes import COLD, OPEN, Shape, principal
 from osd.steel.stability import NOTIONAL, Stability, assess, direct_analysis
 from osd.steel.torsion import shear_stress, warping
 
@@ -28,14 +28,18 @@ UNITS = np.array([1e-3, 1e-3, 1e-3, 1e-6, 1e-6, 1e-6])            # to kN and kN
 SMALL_TORSION = 1.0                                               # MPa of plain Saint-Venant stress: less is not looked at
 SLENDER = 200.0                                                   # 505.2, user note: preferably not more
 LONG_TIE = 300.0                                                  # 504.1, user note: L/r of a member in tension
-OVERRIDES = ("Kx", "Ky", "Lx", "Ly", "Lb", "Cb", "net_area", "leg", "stitches")
+PURLINS = {"sheathing": "none", "sag_rods": 0, "bearing": 0.0, "lap": 0.0, "insulation": 0.0, "k_phi": 0.0}        # osd.steel.purlins
+SHEATHING = ("none", "through_fastened")
+OVERRIDES = ("Kx", "Ky", "Lx", "Ly", "Lb", "Cb", "net_area", "leg", "stitches", *PURLINS)
 LEGS = ("long", "short", "centroid")
 STITCH_SCBF = (0.4, 2)                                            # 526.2.5: slenderness of one angle / that of the pair, least number
 EXACT = 1e-6
 # limits of proportion, not of strength: the target ratio does not count for them
 BRACES_NEEDED = ("Beam bracing", "Bracing of the beam at its braces")      # what more bracing cures, not a larger section
 ANGLE = ("Slenderness of one angle", "Legs of the angle")                  # 505.5
-PROPORTION = (*ANGLE, "Seismic width-thickness", "Brace slenderness", "Beam bracing", "Bracing of the beam at its braces", "Strong column, weak beam")
+COLD_CHECKS = ("Bending with shear", "Web crippling", "Bending with web crippling")        # 553.3
+WIDTHS = "Flat widths"                                                     # 552.1
+PROPORTION = (*ANGLE, WIDTHS, "Seismic width-thickness", "Brace slenderness", "Beam bracing", "Bracing of the beam at its braces", "Strong column, weak beam")
 
 
 @dataclass
@@ -49,7 +53,8 @@ class SteelOptions:
     net_area: float = 1.0                  # Ae / Ag at the connections, for rupture in tension
     net_area_angles: float = 0.60          # the same of braces and truss webs of angles and channels, connected by a part of them
     connectors: str = "welded"             # between the two angles of a pair: welded (or pretensioned bolts), snug
-    members: dict = field(default_factory=dict)       # member -> {Kx, Ky, Lx, Ly, Lb (mm), Cb, net_area, leg, stitches}
+    purlins: dict = field(default_factory=dict)       # of cold-formed beams: PURLINS, mm
+    members: dict = field(default_factory=dict)       # member -> {Kx, Ky, Lx, Ly, Lb (mm), Cb, net_area, leg, stitches, those of purlins}
     moment_frames: str = "auto"            # SMRF, OMRF, none; auto: from the system in criteria.yaml
     braced_frames: str = "auto"            # SCBF, OCBF, none
     omega0: float | str = "auto"           # overstrength factor; auto: Table 208-11 for the system
@@ -62,6 +67,15 @@ class SteelOptions:
             raise ValueError(f"steel: stability is auto, nominal or direct, not {self.stability!r}")
         if self.omega0 != "auto" and not float(self.omega0) >= 1.0 or not 0 <= float(self.hinge) <= 2:
             raise ValueError("steel: omega0 is auto or at least 1.0, hinge from 0 to 2 beam depths")
+        wrong = set(self.purlins or {}) - set(PURLINS)
+        if wrong:
+            raise ValueError(f"steel purlins: unknown {', '.join(sorted(wrong))}. Known: {', '.join(PURLINS)}")
+        for name, given in (("purlins", self.purlins), *(self.members or {}).items()):
+            wide = {k: v for k, v in (given or {}).items() if k in PURLINS}
+            if wide.get("sheathing", "none") not in SHEATHING:
+                raise ValueError(f"steel {name}: sheathing is {' or '.join(SHEATHING)}, not {wide['sheathing']!r}")
+            if any(float(v) < 0 for k, v in wide.items() if k != "sheathing") or int(wide.get("sag_rods", 0)) != wide.get("sag_rods", 0):
+                raise ValueError(f"steel {name}: the values of purlins are 0 or more, sag_rods a whole number")
         for name, given in (self.members or {}).items():
             wrong = set(given or {}) - set(OVERRIDES)
             if wrong:
@@ -77,6 +91,11 @@ class SteelOptions:
         """Ae / Ag of a member at its connections."""
         own = self.net_area_angles if kind == "brace" and s.kind in OPEN else self.net_area
         return float(self.given(name).get("net_area", own))
+
+    def purlin(self, name: str) -> dict:
+        """The values of ``purlins`` for one member."""
+        given = self.given(name)
+        return {**PURLINS, **(self.purlins or {}), **{k: v for k, v in given.items() if k in PURLINS}}
 
     def given(self, name: str) -> dict:
         """What the engineer gives for one member: under its name, or a pattern of names such as ``2FGX-*``."""
@@ -120,6 +139,7 @@ class Demand:
     unstable: str = ""                     # what the frame it stands in fails by
     truss: str = ""                        # the truss it belongs to, and its part: top, bottom, web, post
     part: str = ""
+    regions: dict = field(default_factory=dict)                    # kept by osd.steel.purlins
 
 
 @dataclass
@@ -384,6 +404,10 @@ def deflections(analysis, connector, framing: Framing, f, rows: np.ndarray, x: n
     nodes = framing.nodes[f.name]
     start, end = x[0] if "M3" in f.release_i else 0.0, x[-1] if "M3" in f.release_j else f.length
     span = end - start if all(carried) and not f.path else math.dist(f.i, f.j)
+    if all(carried) and not f.path:                       # a beam that goes on over supports: the widest of its spans
+        full = forces[COMBO_FULL][:, 1]
+        near = [(p, np.flatnonzero(np.abs(x - p) < 1.0)) for p in framing.crossed(f.name)]
+        span = min(span, _widest([start, *(p for p, at in near if len(at) > 1 and full[at[0]] - full[at[-1]] > 1.0), end]))
 
     def curve(c) -> np.ndarray:
         if f.path or not all(carried):
@@ -402,10 +426,11 @@ def deflections(analysis, connector, framing: Framing, f, rows: np.ndarray, x: n
         y = np.concatenate([[0.0], np.cumsum(slope[:-1] * steps + (2 * k[:-1] + k[1:]) / 6 * steps ** 2)])
         return -(y - y[-1] * (at - start) / (end - start))
     shape = {c: curve(c) for c in combos}
+    most = max(float(np.abs(forces[c][:, 5]).max()) for c in combos[1:])
     live = [np.abs(shape[c] - shape[COMBO_DEAD]).max() for c in combos[1:]]
     total = [np.abs(shape[c]).max() for c in combos[1:]]
     return {"live": float(max(live)), "total": float(max(total)), "span": span if all(carried) else 2 * span,
-            "inertia": inertia, "cantilever": not all(carried)}
+            "inertia": inertia, "cantilever": not all(carried), "M": most}
 
 
 def truss_deflection(analysis, connector, f, combos: list[str]) -> dict:
@@ -471,7 +496,7 @@ def _moment_factor(d: Demand, column: int) -> np.ndarray:
 
 def _bending_strength(d: Demand, s: Shape, Fy: float, given: dict) -> tuple[np.ndarray, dict]:
     """phi Mn about the strong axis at every station (combinations, stations), with what the governing one came from."""
-    x, M = d.x, d.forces[..., 5]
+    M = d.forces[..., 5]
     plain = nscp.flexure(s, Fy)
     out = np.full(M.shape, plain.value)
     info = {"plain": plain, "Lb": 0.0, "Cb": np.ones(M.shape), "Lb_at": np.zeros(M.shape)}
@@ -480,6 +505,27 @@ def _bending_strength(d: Demand, s: Shape, Fy: float, given: dict) -> tuple[np.n
     if s.kind == "2L":                                       # its legs d point down: their tips are pulled under a positive moment
         info["plain"] = nscp.flexure(s, Fy, tip=bool(-M.min() > M.max()))
         out = np.where(M < 0, nscp.flexure(s, Fy, tip=True).value, plain.value)
+    for sign, long, inside, cb in unbraced(d, given, straight=s.kind not in ("L", "2L")):      # 506.9 has no Cb, 506.10 is taken with 1.0
+        info["Lb"] = max(info["Lb"], long)
+        if cb is None:
+            continue
+        strength = nscp.flexure(s, Fy, long, tip=sign < 0)
+        ltb = next((v for name, _, v in strength.states if name.startswith("lateral")), None)
+        mine = inside[None, :] & (M * sign > 0)
+        top_value = nscp.flexure(s, Fy, tip=True).value if s.kind == "2L" and sign < 0 else plain.value
+        value = top_value if ltb is None else np.minimum(top_value, cb * ltb)
+        new = np.broadcast_to(np.reshape(value, (-1, 1)), M.shape)
+        better = mine & (new <= out + 1e-9)
+        out = np.where(better, new, out)
+        info["Cb"] = np.where(better, cb[:, None], info["Cb"])
+        info["Lb_at"] = np.where(better, long, info["Lb_at"])
+    return out, info
+
+
+def unbraced(d: Demand, given: dict, straight: bool = True):
+    """The parts of a member between the places that hold its flange in compression: (1 top or -1 bottom, length, which stations
+    are in it, Cb per combination or None without a station)."""
+    x, M = d.x, d.forces[..., 5]
     for sign, places, held in ((1, d.bracing.top, d.bracing.top_held), (-1, d.bracing.bottom, False)):
         if held and "Lb" not in given:
             continue
@@ -488,14 +534,12 @@ def _bending_strength(d: Demand, s: Shape, Fy: float, given: dict) -> tuple[np.n
         if "Lb" in given:
             segments = [(places[0], places[-1], float(given["Lb"]))]
         for a, b, long in segments:
-            info["Lb"] = max(info["Lb"], long)
             inside = (x >= a - 1.0) & (x <= b + 1.0)
             if not inside.any():
+                yield sign, long, inside, None
                 continue
-            strength = nscp.flexure(s, Fy, long, tip=sign < 0)
-            ltb = next((v for name, _, v in strength.states if name.startswith("lateral")), None)
             free = (d.bracing.free[0] and a < 1.0) or (d.bracing.free[1] and b > d.length - 1.0)
-            if s.kind in ("L", "2L"):                                                  # 506.9 has none, 506.10 is taken with 1.0
+            if not straight:
                 cb = np.ones(len(M))
             elif "Cb" in given:
                 cb = np.full(len(M), float(given["Cb"]))
@@ -509,15 +553,7 @@ def _bending_strength(d: Demand, s: Shape, Fy: float, given: dict) -> tuple[np.n
                 top = np.maximum(d.reach[:, inside].max(axis=1), quarter.max(axis=1))
                 below = 2.5 * top + 3 * quarter[:, 0] + 4 * quarter[:, 1] + 3 * quarter[:, 2]
                 cb = np.where(below > 1.0, np.minimum(12.5 * top / np.maximum(below, 1.0), 3.0), 1.0)
-            mine = inside[None, :] & (M * sign > 0)
-            top_value = nscp.flexure(s, Fy, tip=True).value if s.kind == "2L" and sign < 0 else plain.value
-            value = top_value if ltb is None else np.minimum(top_value, cb * ltb)
-            new = np.broadcast_to(np.reshape(value, (-1, 1)), M.shape)
-            better = mine & (new <= out + 1e-9)
-            out = np.where(better, new, out)
-            info["Cb"] = np.where(better, cb[:, None], info["Cb"])
-            info["Lb_at"] = np.where(better, long, info["Lb_at"])
-    return out, info
+            yield sign, long, inside, cb
 
 
 def _at(x: np.ndarray, M: np.ndarray, at: np.ndarray) -> np.ndarray:
@@ -544,6 +580,10 @@ def stitching(d: Demand, s: Shape, KLx: float, KLy: float, long: dict, given: di
 
 def check(d: Demand, s: Shape, steel, options: SteelOptions) -> Check:
     """Every check of a member with the shape ``s``. The forces stay those of the analysed shape."""
+    if s.kind in COLD:
+        from osd.steel.purlins import check as cold_check
+
+        return cold_check(d, s, steel, options)
     Fy, Fu, given = steel.fy, steel.fu, options.given(d.name)
     long, F, x = _lengths(d, given), d.forces, d.x
     KLx, KLy = long["Kx"] * long["Lx"], long["Ky"] * long["Ly"]
@@ -615,25 +655,36 @@ def check(d: Demand, s: Shape, steel, options: SteelOptions) -> Check:
         _torsion(d, s, Fy, ltb, worst, values, (p, bend, shear), (P, V2, V3, mx, my), max(squash.value, 1e-9), Mcx)
         if s.kind in OPEN and "torque" in values:
             notes.append("the warping from its torsion is not in the check: load it through its shear centre, or hold it against twisting")
-    if d.deflection:
-        q = d.deflection
-        size = {k: q[k] * q["inertia"] / (s.A if q.get("truss") else s.Ix) for k in ("live", "total")}
-        values["deflection"] = {**size, "span": q["span"], "cantilever": q["cantilever"], "truss": q.get("truss", False)}
-        for name, k, limit in (("Live load deflection", "live", options.live_limit), ("Total deflection", "total", options.total_limit)):
-            ratios[name] = (size[k] / (q["span"] / limit), "service loads", 0.0, f"512.3; L/{limit:g} given by the engineer")
+    sagging(d, s.A if d.deflection.get("truss") else s.Ix, options, ratios, values)
     if d.role is not None:
         values["seismic"] = member_checks(d.role, d, s, steel, options, long, squash, pull, ratios, problems, notes, given)
+    judge(d, options, ratios, problems)
+    if values["push"] > 0.01 * Fy * s.A and squash.notes.get("KLr", 0) > SLENDER:
+        notes.append(f"KL/r is {squash.notes['KLr']:.0f}: preferably not over 200 (NSCP 505.2)")
+    if d.curved == "plan":
+        notes.append("curved in plan: the unbraced length is measured along the arc")
+    return Check(ratios, values, problems, notes)
+
+
+def sagging(d: Demand, stiff: float, options: SteelOptions, ratios: dict, values: dict) -> None:
+    """The deflections with the inertia (or the area, of a truss chord) ``stiff`` instead of the analysed one."""
+    if not d.deflection:
+        return
+    q = d.deflection
+    size = {k: q[k] * q["inertia"] / stiff for k in ("live", "total")}
+    values["deflection"] = {**size, "span": q["span"], "cantilever": q["cantilever"], "truss": q.get("truss", False)}
+    for name, k, limit in (("Live load deflection", "live", options.live_limit), ("Total deflection", "total", options.total_limit)):
+        ratios[name] = (size[k] / (q["span"] / limit), "service loads", 0.0, f"512.3; L/{limit:g} given by the engineer")
+
+
+def judge(d: Demand, options: SteelOptions, ratios: dict, problems: list[str]) -> None:
+    """What is over its limit."""
     if d.unstable and d.kind == "column":
         problems.append(d.unstable)
     for name, (ratio, combo, _, clause) in ratios.items():
         limit = 1.0 if "deflection" in name or name in PROPORTION else options.target_ratio
         if not ratio <= limit + EXACT:
             problems.append(f"{name.upper()}: {'BUCKLES' if math.isinf(ratio) else f'{ratio:.2f}'} ({combo}) (NSCP {clause})")
-    if values["push"] > 0.01 * Fy * s.A and squash.notes.get("KLr", 0) > SLENDER:
-        notes.append(f"KL/r is {squash.notes['KLr']:.0f}: preferably not over 200 (NSCP 505.2)")
-    if d.curved == "plan":
-        notes.append("curved in plan: the unbraced length is measured along the arc")
-    return Check(ratios, values, problems, notes)
 
 
 def _torsion(d, s, Fy, ltb, worst, values, parts, forces, Pn, Mcx) -> None:
@@ -712,8 +763,8 @@ def _row(d: Demand, c: Check, material: str, shape: str) -> dict:
     v = c.values
     P, V2, _, T, M2, M3 = v["forces"] * UNITS
     seismic = v.get("seismic") or {}
-    plain = {n: r for n, r in c.ratios.items() if n in ("Axial and bending", "Shear") or "orsion" in n}
-    rules = {n: r for n, r in c.ratios.items() if n not in plain and "deflection" not in n and n not in ANGLE}
+    plain = {n: r for n, r in c.ratios.items() if n in ("Axial and bending", "Shear", *COLD_CHECKS) or "orsion" in n}
+    rules = {n: r for n, r in c.ratios.items() if n not in plain and "deflection" not in n and n not in (*ANGLE, WIDTHS)}
     rule = max(rules, key=lambda n: rules[n][0]) if rules else ""
     combined = max((r for n, r in plain.items() if n != "Shear"), key=lambda r: r[0])
     q = v.get("deflection", {})
@@ -778,6 +829,10 @@ def design_steel(analysis, connector, names: list[str], options: SteelOptions, p
     kinds = systems(system, options.moment_frames, options.braced_frames)
     framing = Framing(analysis)
     frames = Frames(analysis, framing, kinds)
+    wrong = sorted(n for n in frames.roles if b.sections[b.frames[n].section].shape.kind in COLD)
+    if wrong:
+        raise ValueError(f"{', '.join(wrong)}: a cold-formed shape cannot be a member of a steel frame that carries the earthquake (NSCP Part 2A): "
+                         "pin its ends, or take another shape")
     notes, stability, used = list(frames.notes), None, analysis
     forces = CombinedForces(analysis, connector, names, pattern_factor, reductions or {}, rho)
     if analysis.notional:

@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from osd.steel.shapes import OPEN, Shape, principal
+from osd.steel.shapes import COLD, OPEN, Shape, principal
 
 E = 200000.0                          # 502, 505.3
 G = 77200.0                           # 505.4
@@ -496,8 +496,8 @@ def torsion(s: Shape, Fy: float, L: float = 0.0) -> Strength:
 
 def plain_torsion(s: Shape) -> float:
     """Shear stress under a torque of 1 in an open section that does not take it by warping."""
-    if s.kind not in OPEN:
-        raise ValueError("for angles and channels")
+    if s.kind not in (*OPEN, *COLD):
+        raise ValueError("for angles, channels and cold-formed shapes")
     return max(s.tf, s.tw) / s.J
 
 

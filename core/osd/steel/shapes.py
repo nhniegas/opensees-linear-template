@@ -11,7 +11,10 @@ A shape is given by its name:
   submerged-arc welded, with the whole wall;
 * angles: ``L4X4X1/4`` and ``L_100X75X8`` (the first leg along the depth), pairs back to back ``2L4X4X1/4X3/8`` (the last number is
   the gap; unequal legs: ``LLBB``, the long legs together, or ``SLBB``) and ``2L_100X75X8X10`` (the legs of 100 together, 10 apart);
-* channels: ``C8X11.5``, ``MC8X20`` and ``CH_200X75X9X12`` (``C_`` is a round concrete column).
+* channels: ``C8X11.5``, ``MC8X20`` and ``CH_200X75X9X12`` (``C_`` is a round concrete column);
+* cold-formed C and Z with lips: ``LC_150X65X20X2.3`` and ``LZ_200X70X20X2.3``, depth X flange X lip X thickness, all over the
+  outside. The bends have an inside radius of one thickness; ``R5`` at the end gives another, ``A50`` before it the angle between
+  the lip and the flange when it is not 90 degrees: ``LZ_203X57X23X1.5A50R4.8``.
 
 The fillets of angles and channels given by their dimensions are left out too. The flanges of ``CH_`` slope 1 in 6, as those of the
 AISC channels, with the thickness given at their middle; a channel with parallel flanges is a little stronger about its weak axis.
@@ -34,11 +37,14 @@ WALL = 0.93                               # design wall of an ERW tube / nominal
 FILES = {"I": ("W_shapes", "HP_shapes", "M_shapes"), "box": ("HSS_shapes",), "round": ("HSS_R_shapes", "PIPE_shapes"), "L": ("L_shapes",),
          "C": ("C_shapes", "MC_shapes")}
 OPEN = ("L", "2L", "C")                   # shapes that are not doubly symmetric
+COLD = ("LC", "LZ")                       # cold-formed: osd.steel.cold
+BEND = 12                                 # pieces that stand for a bend of a cold-formed shape
 
 
 @dataclass(frozen=True)
 class Shape:
-    """``kind``: "I", "box", "round", "L" (one angle), "2L" (two, back to back) or "C". ``h``: the flat web of an I or C (or the
+    """``kind``: "I", "box", "round", "L" (one angle), "2L" (two, back to back), "C", "LC" or "LZ" (cold-formed, with lips;
+    ``b`` and ``h`` are the flats of the flange and the web, ``lip`` is over the outside). ``h``: the flat web of an I or C (or the
     flat side of a box along d), ``b`` the flat width of a box, or the leg of an angle across the depth. Axis x is the strong one
     (ETABS 3-3), y the other (2-2); of angles, x is the axis across the leg ``d``. The legs across the depth are at the +2 side."""
 
@@ -68,6 +74,9 @@ class Shape:
     Ixy: float = 0.0                      # of one angle
     gap: float = 0.0                      # between the two angles
     one: Shape | None = None              # one of the two angles
+    lip: float = 0.0
+    turn: float = 90.0                    # angle between the lip and the flange, degrees
+    R: float = 0.0                        # inside radius of the bends
 
     @property
     def rx(self) -> float:
@@ -118,7 +127,7 @@ class Shape:
     @property
     def As3(self) -> float:
         return {"I": 5 / 3 * self.bf * self.tf, "box": 2 * self.bf * self.tf, "round": self.A / 2, "L": self.b * self.tf,
-                "2L": 2 * self.b * self.tf, "C": 5 / 3 * self.bf * self.tf}[self.kind]
+                "2L": 2 * self.b * self.tf}.get(self.kind, 5 / 3 * self.bf * self.tf)
 
     @property
     def outline(self) -> list[tuple[float, float]]:
@@ -135,6 +144,8 @@ class Shape:
             return [(d, tip), (d, back), (-d, back), (-d, tip), (-f, tip), (-f, w), (f, w), (f, tip)]
         if self.kind == "box":
             return [(d, b), (-d, b), (-d, -b), (d, -b)]
+        if self.kind in COLD:
+            return _ribbon(cold_path(self, 3), self.tf, self.x)
         f, w = d - self.tf, self.tw / 2
         return [(d, b), (f, b), (f, w), (-f, w), (-f, b), (-d, b), (-d, -b), (-f, -b), (-f, -w), (f, -w), (f, -b), (d, -b)]
 
@@ -244,6 +255,79 @@ def channel(name: str, d: float, bf: float, tw: float, tf: float) -> Shape:
                  xo=x - tw / 2 + 3 * c * c * tf / six)
 
 
+def cold_path(s: Shape, bend: int = BEND) -> list[tuple[float, float]]:
+    """The middle of the sheet from the tip of the lower lip to that of the upper one: (up from mid-depth, from the middle of the
+    web towards the upper flange)."""
+    r, turn = s.R + s.tf / 2, math.radians(s.turn)
+    flat = s.lip - (s.R + s.tf) * math.tan(turn / 2)
+    half = [(s.h / 2 + r * math.sin(q), r - r * math.cos(q)) for q in (math.pi / 2 * k / bend for k in range(bend + 1))]
+    half += [(s.h / 2 + r * math.cos(q), r + s.b + r * math.sin(q)) for q in (turn * k / bend for k in range(bend + 1))]
+    half.append((half[-1][0] - flat * math.sin(turn), half[-1][1] + flat * math.cos(turn)))
+    way = 1 if s.kind == "LC" else -1
+    return [(-u, way * v) for u, v in reversed(half)] + half
+
+
+def _ribbon(path: list, t: float, x: float) -> list[tuple[float, float]]:
+    """The outline of a sheet along its middle line, across from the centroid: one side forth, the other back."""
+    sides = ([], [])
+    for k, (u, v) in enumerate(path):
+        ways = [(q[0] - p[0], q[1] - p[1]) for p, q in zip(path[max(k - 1, 0):k + 1], path[max(k, 1):k + 2])]
+        units = [(a / math.hypot(a, c), c / math.hypot(a, c)) for a, c in ways if math.hypot(a, c) > 1e-9]
+        a, c = sum(q[0] for q in units), sum(q[1] for q in units)
+        far = t / 2 * len(units) / (a * a + c * c)                           # to the corner where the two sides meet
+        for side, way in zip(sides, (1, -1)):
+            side.append((u - way * c * far, v + way * a * far + (t / 2 - x)))
+    return sides[0] + sides[1][::-1]
+
+
+def cold(name: str, kind: str, d: float, bf: float, lip: float, t: float, turn: float = 90.0, R: float | None = None) -> Shape:
+    """A cold-formed C or Z with lips. Its properties are those of the middle line times the thickness, with the round bends, as in
+    the AISI Cold-Formed Steel Design Manual."""
+    R = t if R is None else R
+    if min(d, bf, lip, t) <= 0 or R < 0 or not 40 <= turn <= 140:
+        raise ValueError(f"{name}: these are not the dimensions of a cold-formed C or Z (depth X flange X lip X thickness, lip at 40 to 140 degrees)")
+    bend = math.tan(math.radians(turn) / 2)
+    h, b = d - 2 * (R + t), bf - (R + t) * (1 + bend)
+    if min(h, b, lip - (R + t) * bend) <= 0 or lip * math.sin(math.radians(turn)) >= d / 2:
+        raise ValueError(f"{name}: no flat part is left between the bends, or the lips meet")
+    s = Shape(name, kind, d, bf, t, t, h, 1, 1, 1, 1, 1, 1, 1, 1, b=b, rolled=False, lip=lip, turn=turn, R=R)
+    path = cold_path(s)
+    parts = [(p, q, math.dist(p, q)) for p, q in zip(path, path[1:]) if math.dist(p, q) > 1e-9]
+    long = sum(q for *_, q in parts)
+    off = sum((p[1] + q[1]) / 2 * n for p, q, n in parts) / long
+
+    def over(f, g):                                                          # of the product of two lines over every piece
+        return sum(n / 6 * (2 * f[k] * g[k] + 2 * f[k + 1] * g[k + 1] + f[k] * g[k + 1] + f[k + 1] * g[k])
+                   for k, n in enumerate(lengths)) * t
+    lengths = [n for *_, n in parts]
+    y, x = [parts[0][0][0]] + [q[0] for _, q, _ in parts], [parts[0][0][1] - off] + [q[1] - off for _, q, _ in parts]
+    Ix, Iy, Ixy = over(y, y), over(x, x), over(x, y)
+    w = [0.0]                                                                # sectorial area about the centroid
+    for k in range(len(lengths)):
+        w.append(w[-1] + x[k] * (y[k + 1] - y[k]) - y[k] * (x[k + 1] - x[k]))
+    wx, wy, whole = over(w, x), over(w, y), Ix * Iy - Ixy ** 2
+    xp, yp = (wy * Iy - wx * Ixy) / whole, (wy * Ixy - wx * Ix) / whole      # where the last two are nil: the shear centre
+    w = [a - xp * q + yp * p for a, p, q in zip(w, x, y)]
+    mean = over(w, [1.0] * len(w)) / (long * t)
+    w = [a - mean for a in w]
+    ends = [v for _, v in _ribbon(path, t, off + t / 2)]
+    strips = [(min(p, q), max(p, q), n) for p, q, n in zip(x, x[1:], lengths)]
+
+    def plastic(at):
+        cuts = [(a + (b_ - a) * k / 40, n / 40) for a, b_, n in at for k in (j + 0.5 for j in range(40))]
+        cuts.sort()
+        half, taken = long / 2, 0.0
+        for c, n in cuts:
+            taken += n
+            if taken >= half:
+                break
+        return t * sum(abs(p - c) * n for p, n in cuts)
+    heights = [(min(p, q), max(p, q), n) for p, q, n in zip(y, y[1:], lengths)]
+    A = long * t
+    return replace(s, A=A, Ix=Ix, Iy=Iy, Zx=plastic(heights), Zy=plastic(strips), Sx=2 * Ix / d, Sy=Iy / max(abs(v) for v in ends),
+                   J=long * t ** 3 / 3, Cw=over(w, w), weight=A * STEEL, x=off + t / 2, xo=abs(xp), yo=abs(yp), Ixy=abs(Ixy))
+
+
 @dataclass(frozen=True)
 class Principal:
     """The principal axes of one angle: w the major, z the minor one. ``cos``, ``sin``: how much of a moment about axis x goes to w
@@ -334,7 +418,7 @@ def aisc() -> dict[str, Shape]:
     return out
 
 
-SIZES = {"H": 4, "BH": 4, "RHS": 3, "RHSS": 3, "CHS": 2, "CHSS": 2, "L": 3, "2L": 4, "CH": 4}
+SIZES = {"H": 4, "BH": 4, "RHS": 3, "RHSS": 3, "CHS": 2, "CHSS": 2, "L": 3, "2L": 4, "CH": 4, "LC": 4, "LZ": 4}
 
 
 def _inches(text: str) -> float:
@@ -357,7 +441,9 @@ def _pair(text: str) -> Shape | None:
 def shape(name: str) -> Shape:
     """The shape of a name; a ValueError when there is none."""
     text = name.strip().upper().replace(" ", "")
-    given = re.fullmatch(r"(BH|H|RHSS|RHS|CHSS|CHS|CH|2L|L)_(\d[\dX.]*)", text)
+    given = re.fullmatch(r"(BH|H|RHSS|RHS|CHSS|CHS|CH|2L|LC|LZ|L)_(\d[\dX.]*)(?:(?<=\d)A([\d.]+))?(?:R([\d.]+))?", text)
+    if given and (given[3] or given[4]) and given[1] not in COLD:
+        given = None
     if given:
         family = given[1]
         try:
@@ -366,6 +452,8 @@ def shape(name: str) -> Shape:
             size = []
         if len(size) != SIZES[family]:
             raise ValueError(f"{name}: {family}_ takes {SIZES[family]} dimensions")
+        if family in COLD:
+            return cold(text, family, *size, turn=float(given[3] or 90), R=float(given[4]) if given[4] else None)
         if family in ("H", "BH"):
             return i_shape(text, *size, rolled=family == "H")
         if family in ("L", "2L", "CH"):
@@ -387,8 +475,8 @@ def shape(name: str) -> Shape:
         if len(size) == 2 and (key := f"HSS{size[0]:.3f}X{size[1]:.3f}") in table:
             return table[key]
     raise ValueError(f"{name!r} is not a steel shape: W14X90, HSS10X10X1/2, PIPE8STD, H_400X200X8X13 (depth X width X web X flange), "
-                     "BH_..., RHS_200X100X6, CHS_219X8, L4X4X1/4, L_100X75X8, 2L_100X75X8X10 (leg X leg X thickness X gap), C8X11.5 or "
-                     "CH_200X75X9X12")
+                     "BH_..., RHS_200X100X6, CHS_219X8, L4X4X1/4, L_100X75X8, 2L_100X75X8X10 (leg X leg X thickness X gap), C8X11.5, "
+                     "CH_200X75X9X12, LC_150X65X20X2.3 or LZ_200X70X20X2.3 (depth X flange X lip X thickness)")
 
 
 def split_name(section: str, materials) -> tuple[str, str] | None:
@@ -401,5 +489,5 @@ def lightest_first(names) -> list[Shape]:
     return sorted((shape(n) for n in names), key=lambda s: (s.weight, s.d))
 
 
-__all__ = ["OPEN", "Principal", "Shape", "aisc", "angle", "box", "channel", "double_angle", "i_shape", "lightest_first", "principal", "replace",
+__all__ = ["COLD", "OPEN", "Principal", "Shape", "aisc", "angle", "box", "channel", "cold", "cold_path", "double_angle", "i_shape", "lightest_first", "principal", "replace",
            "shape", "split_name", "tube"]

@@ -5,8 +5,9 @@ import math
 from dataclasses import dataclass
 
 from osd.steel import nscp
+from osd.steel import cold
 from osd.steel.members import ANGLE, SMALL_TORSION, UNITS, SteelDesign
-from osd.steel.shapes import principal
+from osd.steel.shapes import COLD, principal
 
 KN, KNM = 1e3, 1e6
 
@@ -48,9 +49,108 @@ def _more(s) -> list[list]:
     return []
 
 
+def cold_tables(design: SteelDesign, name: str, b) -> list[Table]:
+    """A member of a cold-formed C or Z (NSCP Sections 552 to 554)."""
+    d, c = design.demands[name], design.checks[name]
+    section = b.sections[d.section]
+    s, m, v, o = section.shape, b.materials[section.material], c.values, design.options
+    P, V2, V3, T, M2, M3 = v["forces"] * UNITS
+    p, rx, ry = v["parts"]
+    e, br, own, up = v["plain"].notes["effective"], d.bracing, v["purlin"], v["uplift"]
+    lip = f", at {s.turn:g} degrees" if s.turn != 90 else ""
+
+    def states(q, unit):
+        return [[state, _n(value / unit, 2), f"NSCP {clause}"] for state, clause, value in q.states]
+
+    out = [Table("Section and steel", ["Item", "Value"], [
+        ["Shape", s.name], ["Steel", f"{m.name}: Fy = {m.fy:g} MPa, Fu = {m.fu:g} MPa, E = {cold.E:,.0f} MPa"],
+        ["Size (mm)", f"{'C' if s.kind == 'LC' else 'Z'}: depth {s.d:.1f}, flange {s.bf:.1f}, lip {s.lip:.1f}{lip}, t = {s.tf:.2f}, inside radius {s.R:.1f}"],
+        ["A (mm2)", _n(s.A)], ["Ix, Iy (10^6 mm4)", f"{_n(s.Ix / 1e6, 3)}, {_n(s.Iy / 1e6, 3)}"],
+        ["Sx, Sy (10^3 mm3)", f"{_n(s.Sx / 1e3)}, {_n(s.Sy / 1e3)}"], ["rx, ry (mm)", f"{_n(s.rx)}, {_n(s.ry)}"],
+        ["J (mm4), Cw (10^9 mm6)", f"{_n(s.J, 0)}, {_n(s.Cw / 1e9, 3)}"], ["ro (mm)", _n(math.sqrt(s.ro2))]],
+        "Without the increase of the yield strength in the bends (NSCP 551.7.2).")]
+    rows = [["Length (mm)", _n(d.length, 0)], ["K Lx (mm)", _n(v["KLx"], 0)], ["K Ly, for twisting (mm)", f"{_n(v['KLy'], 0)}, {_n(v['KLt'], 0)}"],
+            ["Flanges held by other members at (m)", ", ".join(f"{x / 1e3:.2f}" for x in br.bottom)]]
+    if own:
+        rows += [["Sheets on the upper flange", "screwed through, given in design.yaml" if up is not None else "none counted"],
+                 ["Sag rods in a span", str(own["sag_rods"]) if own["sag_rods"] else "none"]]
+        if v["supports"]:
+            rows.append(["Goes on over supports at (m)", ", ".join(f"{x / 1e3:.2f}" for x in v["supports"]) + (
+                f"; laps of {own['lap']:g} mm each side" if own["lap"] else "; no laps")])
+    out.append(Table("How it is held", ["Item", "Value"], rows))
+    out.append(Table("Flat widths (NSCP 552.1)", ["Part", "Value", "Limit"], [[k, _n(a, 2 if q < 1 else 1), f"{q:g}"] for k, (a, q) in cold.widths(s).items()]))
+    out.append(Table("Effective section in bending at Fy (NSCP 552.2 to 552.4)", ["Item", "Value"], [
+        ["Flange in compression: effective / flat (mm)", f"{_n(e.flange.b)} / {_n(s.b)}, k = {e.flange.k:.2f}, RI = {e.flange.RI:.2f}"],
+        ["Lip: effective / flat (mm)", f"{_n(e.lip)} / {_n(cold.lip_flat(s))}"], ["Web: left out / flat (mm)", f"{_n(e.web)} / {_n(s.h)}"],
+        ["Neutral axis from the edge in compression (mm)", _n(e.y)], ["Se (10^3 mm3), Ie (10^6 mm4)", f"{_n(e.S / 1e3, 2)}, {_n(e.I / 1e6, 3)}"]]))
+    q = v["plain"].notes["distortion"]
+    rows = states(v["plain"], KNM)
+    note = f"Distortional buckling: Fd = {_n(q.Fd)} MPa, half-wave {_n(q.L, 0)} mm, beta = 1.0."
+    if v["how"].startswith("lateral"):
+        rows.append(["lateral-torsional buckling", _n(v["Mcx"] / KNM, 2), "NSCP 553.3.1.2.1 (AISI C3.1.2.1)"])
+        note += f" Lb = {_n(v['Lb'], 0)} mm, Cb = {v['Cb']:.2f}: Fe = {_n(v['Cb'] * cold.lateral(s, max(v['Lb'], 1.0)))} MPa."
+    if up is not None and up.R > 0:
+        rows.append([f"uplift, one flange screwed to sheets: R = {up.R:.2f}", _n(cold.PHI_B * up.R * e.S * m.fy / KNM, 2), "NSCP 554.6.1.1 (AISI D6.1.1)"])
+    if v["lapped"]:
+        rows.append(["two members over the support", _n(v["Mcx"] / KNM, 2), "NSCP 553.3.1.1 (AISI C3.1.1)"])
+    out.append(Table("Bending about the strong axis", ["Limit state", "phi Mn (kN-m)", "Clause"], rows, note + f" At the governing section: {v['how']}."))
+    out.append(Table("Bending about the weak axis", ["Limit state", "phi Mn (kN-m)", "Clause"], states(v["minor"], KNM),
+                     "All parts taken as evenly pressed at Fy, which is on the safe side."))
+    out.append(Table("Compression", ["Limit state", "phi Pn (kN)", "Clause"], states(v["compression"], KN),
+                     f"KL/r = {v['compression'].notes['KLr']:.0f}. Largest compression {_n(v['push'] / KN)} kN."))
+    out.append(Table("Tension", ["Limit state", "phi Pn (kN)", "Clause"], states(v["tension"], KN),
+                     f"Largest tension {_n(v['pull'] / KN)} kN. Effective net area {o.net(name, d.kind, s):g} of the gross one, from design.yaml. "
+                     "NSCP 553.2 gives no equation."))
+    q = c.ratios["Axial and bending"]
+    out.append(Table("Axial force with bending", ["Item", "Value"], [
+        ["Combination", q[1] + (" (spectrum: signs taken both ways)" if v["spectral"] else "")], ["At (m from the start)", f"{q[2] / 1e3:.2f}"],
+        ["Pu, Mu3, Mu2", f"{_n(P, 2)} kN, {_n(M3, 2)} kN-m, {_n(M2, 2)} kN-m"], ["Cm / alpha about the strong and weak axis", " and ".join(f"{x:.2f}" for x in v["B1"])],
+        ["phi Pn, phi Mn3, phi Mn2", f"{_n(v['Pc'] / KN)} kN, {_n(v['Mcx'] / KNM, 2)} kN-m, {_n(v['Mcy'] / KNM, 2)} kN-m"],
+        ["Pu/phi Pn, Mu3/phi Mn3, Mu2/phi Mn2", f"{p:.3f}, {rx:.3f}, {ry:.3f}"], ["Ratio", f"{q[0]:.2f}"]], f"NSCP {q[3]}." + (
+            f" Mu2 is that of a beam over the sag rods, {own['sag_rods']} in a span." if own and own["sag_rods"] else "")))
+    q, at = c.ratios["Shear"], v["V"]
+    M, V, two = v["with_shear"]
+    r = c.ratios["Bending with shear"]
+    n = 2 if two else 1
+    out.append(Table("Shear, and bending with shear", ["Item", "Value"], [
+        ["Combination", q[1]], ["Vu2, phi Vn2 (kN)", f"{_n(abs(at[1]) / KN, 2)}, {_n(v['shear2'].value / KN)}"],
+        ["Vu3, phi Vn3 (kN)", f"{_n(abs(at[2]) / KN, 2)}, {_n(v['shear3'].value / KN)}"], ["Shear ratio", f"{q[0]:.2f}"],
+        ["Bending with shear: combination, at (m)", f"{r[1]}, {r[2] / 1e3:.2f}"],
+        ["Mu3 / phi Mnxo, Vu2 / phi Vn2", f"{_n(M / KNM, 2)} / {_n(n * v['full'] / KNM, 2)}, {_n(V / KN, 2)} / {_n(n * v['shear2'].value / KN)}"],
+        ["Ratio", f"{r[0]:.2f}"]], f"NSCP {q[3]}, {r[3]}. phi Vn2 is that of one member" + ("; two work together in the lap." if two or v["lapped"] else ".")))
+    if "crippling" in v:
+        q = v["crippling"]
+        out.append(Table("Web crippling at the supports", ["At (m)", "Support", "Force on a web (kN)", "phi Pn (kN)", "Ratio"], [
+            [f"{a / 1e3:.2f}", kind, _n(f / KN, 2), _n(g / KN, 2), f"{r:.2f}"] for a, kind, f, g, r in q["rows"]],
+            f"Bearing {q['N']:g} mm, the flange bolted to it. NSCP 553.3.4.1" + "".join(
+                f"; with bending {c.ratios[k][0]:.2f} (NSCP {c.ratios[k][3]})" for k in ("Bending with web crippling",) if k in c.ratios) + "."))
+    elif own:
+        out[-1].note += " No web crippling: it hangs by its web from cleats (bearing 0 in design.yaml)."
+    if "torque" in v:
+        r = c.ratios["Torsion with the shear"]
+        out.append(Table("Torsion", ["Item", "Value"], [["Tu (kN-m)", _n(v["torque"] / KNM, 3)], ["Combination", r[1]], ["With the shear", f"{r[0]:.2f}"]],
+                         f"NSCP {r[3]}, its warping left out."))
+    if "deflection" in v:
+        out.append(_deflections(v["deflection"], c, o, f" Ie = {_n(v['service'].I / 1e6, 3)} x 10^6 mm4 at the service stress of {v['service'].f:.0f} MPa."))
+    if c.notes:
+        out.append(Table("Notes", ["Note"], [[x] for x in c.notes]))
+    return out
+
+
+def _deflections(q: dict, c, o, more: str = "") -> Table:
+    return Table("Deflection", ["Load", "Deflection (mm)", "Limit (mm)", "Ratio"], [
+        [w, _n(q[k]), f"{_n(q['span'] / x)} (L/{x:g})", f"{c.ratios[f'{w} deflection'][0]:.2f}"]
+        for w, k, x in (("Live load", "live", o.live_limit), ("Total", "total", o.total_limit))],
+        f"L = {_n(q['span'], 0)} mm" + (", twice the overhang." if q["cantilever"] else ", the span of the truss: its joints against the line "
+                                             "between its supports." if q["truss"] else ".")
+        + more + " NSCP 512.3 leaves the limits to the engineer: they are values of design.yaml.")
+
+
 def member_tables(design: SteelDesign, name: str, b) -> list[Table]:
     d, c = design.demands[name], design.checks[name]
     section = b.sections[d.section]
+    if section.shape.kind in COLD:
+        return cold_tables(design, name, b)
     s, m, v, o = section.shape, b.materials[section.material], c.values, design.options
     P, V2, V3, T, M2, M3 = v["forces"] * UNITS
     p, rx, ry = v["parts"]
@@ -151,13 +251,7 @@ def member_tables(design: SteelDesign, name: str, b) -> list[Table]:
     elif abs(d.forces[..., 3]).max() > 0:
         out[-1].note += f" Torsion gives under {SMALL_TORSION:g} MPa and is left out."
     if "deflection" in v:
-        q = v["deflection"]
-        out.append(Table("Deflection", ["Load", "Deflection (mm)", "Limit (mm)", "Ratio"], [
-            [w, _n(q[k]), f"{_n(q['span'] / x)} (L/{x:g})", f"{c.ratios[f'{w} deflection'][0]:.2f}"]
-            for w, k, x in (("Live load", "live", o.live_limit), ("Total", "total", o.total_limit))],
-            f"L = {_n(q['span'], 0)} mm" + (", twice the overhang." if q["cantilever"] else ", the span of the truss: its joints against the line "
-                                                 "between its supports." if q["truss"] else ".")
-            + " NSCP 512.3 leaves the limits to the engineer: they are values of design.yaml."))
+        out.append(_deflections(v["deflection"], c, o))
     out += _seismic(design, d, c, b)
     if c.notes:
         out.append(Table("Notes", ["Note"], [[x] for x in c.notes]))

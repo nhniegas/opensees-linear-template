@@ -230,7 +230,7 @@ def _sheets(building, design, o: dict, work: Path, clouded: set) -> list[Sheet]:
             add(schedules.wall_pages(design.walls, work, room, float(o["wall_section_scale"])), "walls")
         steel = getattr(design, "steel", None)
         if o["steel_schedule"] and steel is not None:
-            add(schedules.steel_pages(steel, building, work, room, chosen), "steel", o["steel_notes"])
+            add(schedules.steel_pages(steel, building, work, room, chosen), "steel", [*o["steel_notes"], *_purlin_notes(steel, building, chosen)])
         if o["steel_elevations"] and steel is not None and any(steel.frames):
             add(elevations.elevation_pages(steel, building, work, room), "elevations", o["elevation_notes"])
         if o["truss_elevations"] and steel is not None and building.trusses:
@@ -243,6 +243,31 @@ def _sheets(building, design, o: dict, work: Path, clouded: set) -> list[Sheet]:
     numbers = [s.number for s in out]
     if len(set(numbers)) < len(numbers):
         raise ValueError("Two sheets have the same number: change the first numbers in drawings.yaml `sheets`")
+    return out
+
+
+def _purlin_notes(steel, b, stories) -> list[str]:
+    """What the calculation of the cold-formed members rests on, for the sheets."""
+    from osd.steel.shapes import COLD
+
+    alike: dict[tuple, list[str]] = {}
+    for name, d in steel.demands.items():
+        if d.story in stories and b.sections[d.section].shape.kind in COLD:
+            own = steel.checks[name].values["purlin"]
+            alike.setdefault(tuple(own.items()) if own else (), []).append(name)
+    if not alike:
+        return []
+    out = ["LC, LZ: COLD-FORMED C AND Z WITH LIPS, DEPTH X FLANGE X LIP X THICKNESS IN mm, OUTSIDE DIMENSIONS."]
+    for key, names in alike.items():
+        if not key:
+            continue
+        own, n = dict(key), int(dict(key)["sag_rods"])
+        parts = ["SHEETS SCREWED THROUGH THE MIDDLE OF THE UPPER FLANGE AT 300 mm MAX. (NSCP 554.6.1.1)" if own["sheathing"] == "through_fastened" else
+                 "BRACE BOTH FLANGES AGAINST TWISTING (NSCP 554.3.2)", f"{n} SAG ROD{'S' if n > 1 else ''} IN EACH SPAN" if n else "NO SAG RODS"]
+        if own["lap"]:
+            parts.append(f"LAP {own['lap']:g} mm EACH SIDE OF THE INNER SUPPORTS")
+        parts.append(f"FLANGE BOLTED TO A SUPPORT AT LEAST {own['bearing']:g} mm LONG" if own["bearing"] else "WEB BOLTED TO CLEATS, THE FLANGE CLEAR OF THE SUPPORT")
+        out.append(f"{_run(names)}: {'; '.join(parts)}.")
     return out
 
 

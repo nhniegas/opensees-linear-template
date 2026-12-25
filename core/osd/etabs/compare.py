@@ -171,7 +171,8 @@ def global_report(a, d) -> pd.DataFrame:
                          float(r.iloc[0][axis]) / 1e3))
     t = pd.DataFrame(rows, columns=["result", "OpenSees", "ETABS"])
     big = t["ETABS"].abs().max()
-    small = t["result"].str.endswith("kN") & (t["ETABS"].abs() < 5e-3 * big)       # a cross direction
+    # a cross direction: small in both, so a load that only one of them has is not passed over
+    small = t["result"].str.endswith("kN") & (t[["OpenSees", "ETABS"]].abs().max(axis=1) < 5e-3 * big)
     t["%"] = np.where(small, 0.0, 100 * (t["OpenSees"] - t["ETABS"]).abs() / t["ETABS"].abs().clip(lower=1e-9))
     return t
 

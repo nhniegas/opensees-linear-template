@@ -133,7 +133,7 @@ def _patterns(model, b, settings, ms, log) -> None:
         lateral[name] = "Wind"
     both = [n for n in lateral if n in b.patterns]
     if both:
-        log.problems.append(f"{', '.join(both)}: loads of the model and automatic wind in one pattern. Compare its cases with care")
+        log.problems.append(f"{', '.join(both)}: loads of the model and automatic wind in one pattern. ETABS keeps only the automatic wind: its cases do not compare")
     for name, kind, weight in [*((p.name, p.kind, p.self_weight) for p in b.patterns.values()),
                                *((k, v, 0.0) for k, v in lateral.items() if k not in b.patterns)]:
         _ok(model.LoadPatterns.Add(name, ms._pattern_type(kind), weight, True), f"load pattern {name}")
