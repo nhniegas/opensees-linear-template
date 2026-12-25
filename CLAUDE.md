@@ -11,7 +11,9 @@ This is either the **master template** (it has `tools/` and `benchmarks/`) or a 
 3. `osd check`, then `osd analyze`. Settle every FAIL and read every WARN before designing.
 4. `osd design`. Read `output/results/irregularity.txt`: the types listed "for the engineer to judge" are the engineer's.
 5. `osd loop` proposes sizes. Show the engineer the change log; run `osd accept-sizes` only on their word.
-6. `osd view`, `osd report`, `osd draw --checkprint`. The submittal is refused while a check
+6. `osd review` for the engineer to go through the model. Their marks come back as `job/review_marks.json`: read them with
+   `osd review --marks`, answer each question and propose each revision; change sizes only on their word.
+7. `osd view`, `osd report`, `osd draw --checkprint`. The submittal is refused while a check
    fails without a HOLD in `job/holds.yaml`; write one only on the engineer's word.
 
 Rules:
@@ -37,5 +39,6 @@ Rules:
 | `core/osd/results` | story results, drift, and the tables sdt reads as if from ETABS |
 | `core/osd/design`, `irregularity`, `loop` | design with the sdt rules |
 | `core/osd/viz`, `report`, `drawings`, `batch` | output |
+| `core/osd/review` | the review page: data, page and its arithmetic (`calc.js`), marks |
 | `core/osd/etabs` | the verification model and the comparison |
 | `core/osd/job.py`, `jobs.py`, `cli.py` | a job, its updates, the commands |

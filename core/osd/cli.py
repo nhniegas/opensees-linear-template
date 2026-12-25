@@ -214,14 +214,45 @@ def view(job, a) -> int:
     return 0
 
 
+def _held(job, project: dict) -> list[dict]:
+    """What is on hold: named in project.yaml, in holds.yaml, and marked HOLD in the other yaml files."""
+    return [*(project.get("holds") or []), *(
+        {"item": h.get("covers") or f"{h.get('member', '')} {h.get('check', '')}".strip(), "where": h.get("member", ""),
+         "detail": h["reason"]} for h in [*job.holds(), *job.unconfirmed()])]
+
+
+def review(job, a) -> int:
+    """The whole model, its results and its design in one HTML file, with the engineer's marks."""
+    from osd.review.marks import FILE, marks_text, read_marks
+    marks = read_marks(job.folder / FILE)
+    if a.marks:
+        say(marks_text(marks))
+        return 0
+    from osd.review import write_review
+    if a.analysis:
+        run, code = job.analyse(log=say), 0
+    else:
+        run, code = _design(job, a)
+    path = write_review(job.output / "review" / "review.html", run.analysis, run.design, run.options, run.irregularity, run.drift,
+                        job.project().get("title") or run.analysis.building.title, _held(job, job.project()), marks, run.notes, say)
+    known = {*run.analysis.building.frames, *run.analysis.building.walls}
+    for m in marks:
+        if m["member"] not in known:
+            say(f"[WARN] {FILE}: {m['member']} is no longer in the model")
+    say(f"Review: {path}")
+    if a.open:
+        import webbrowser
+        webbrowser.open(path.as_uri())
+    bad = False if a.analysis else _outcome(job, run)
+    return FAILED if bad or code else 0
+
+
 def _report(job, run, views) -> None:
     from osd.report.calcs import write_calculations
     from osd.report.tables import write_workbook
     from osd.report.word import to_pdf, write_report
     r, project = run, job.project()
-    held = [{"item": h.get("covers") or f"{h.get('member', '')} {h.get('check', '')}".strip(), "where": h.get("member", ""),
-             "detail": h["reason"]} for h in [*job.holds(), *job.unconfirmed()]]
-    project["holds"] = [*(project.get("holds") or []), *held]
+    project["holds"] = _held(job, project)
     title, folder = project.get("title", ""), job.output / "report"
     w, s = r.design.wall_design, r.design.slabs
     files = write_calculations(r.design, r.options, job.output / "calcs", title,
@@ -369,6 +400,10 @@ def parser() -> argparse.ArgumentParser:
     add("accept-sizes", accept_sizes, "take the sizes the loop proposed (on the engineer's word)",
         (("--force",), {**yes, "help": "also when the loop did not converge"}))
     add("view", view, "pictures and the 3D model", (("--design",), {**yes, "help": "with the design ratios"}))
+    add("review", review, "one HTML file to go through the whole model, its results and its design", quiet,
+        (("--analysis",), {**yes, "help": "the analysis only, without designing the members"}),
+        (("--open",), {**yes, "help": "open it in the browser"}),
+        (("--marks",), {**yes, "help": "only list the marks saved in job/review_marks.json"}))
     add("report", report, "calculation sheets, workbook and the Word report", quiet)
     add("draw", draw, "plans and schedules on sheets: the check print", quiet,
         (("--checkprint",), {**yes, "help": "stamped FOR CHECKING, open items clouded (the default)"}),

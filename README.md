@@ -60,9 +60,10 @@ report_template: "C:/....docx"   # without it: a plain report
 | `osd loop` | resizes members until they pass, then for drift; proposes sizes |
 | `osd accept-sizes` | writes the proposed sizes to `sizes.yaml` |
 | `osd view` | 3D model, deflected shape, modes, force diagrams, design ratios, story plots |
+| `osd review` | the whole model, its results and its design in one HTML file, to go through member by member |
 | `osd report` | report in Word, calculation PDFs, tables in Excel |
 | `osd draw --checkprint` / `--submittal` | plans and schedules |
-| `osd run` | all of the above in order (not the loop) |
+| `osd run` | check, design, views, report and check print, in order |
 | `osd batch` | several options side by side, in parallel |
 | `osd etabs`, `osd compare` | the same model in ETABS, and the differences (verification only) |
 | `osd update`, `osd freeze` | take a newer template, or keep this one |
@@ -71,6 +72,23 @@ Exit code 0: everything passes. 1: finished, and something does not pass. 2: sto
 
 An update never touches `job/` or `output/`. It lists the results that change, and refuses when template files were
 edited in the job.
+
+## Going through a model: `osd review`
+
+`osd review --open` makes `output/review/review.html`. It is one file that needs no internet and no Python: double-click it, or
+send it to someone. A building of 2,500 members takes about 12 MB.
+
+- **The building** in 3D, plan or elevation, coloured by ratio, size, type or mark; stories and kinds of member on and off;
+  force diagrams, deflected shapes and modes for any load case or combination.
+- **A member**, on a click: its force diagrams with the values under the pointer and the governing combination; every design
+  check with its NSCP clause and the P-M diagrams; the section and its bars to scale; its model data, loads and share of the slabs.
+- **Tables** below: open items, failing members, drift, irregularity, modes, and every table of the workbook. A row selects its member.
+- **Marks.** Mark a member Checked, For revision or Question, with a note. The browser keeps them; *Save marks to a file* makes
+  `review_marks.json`. Put it in `job/`: the next `osd review` shows the marks again, and says where the section or the ratio
+  has changed since. `osd review --marks` lists them. A mark changes nothing in the model.
+
+`osd review --analysis` leaves the member design out. The page adds load cases to combinations itself, with the live load
+reduction of each member, so an envelope there is the design force; pattern live load is only in the design tables.
 
 ## How well it matches ETABS
 

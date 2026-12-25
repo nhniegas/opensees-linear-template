@@ -38,6 +38,7 @@ include = ["osd*"]
 [tool.setuptools.package-data]
 "osd.drawings" = ["*.yaml"]
 "osd.loop" = ["*.yaml"]
+"osd.review" = ["*.html", "*.css", "*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

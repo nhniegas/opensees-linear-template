@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}} - model review</title>
+<style>
+{{style}}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">{{title}}</h1>
+  <div class="seg" id="views" role="group" aria-label="View">
+    <button data-view="3d" aria-pressed="true">3D</button><button data-view="plan" aria-pressed="false">Plan</button><button data-view="elev" aria-pressed="false">Elevation</button>
+  </div>
+  <label id="where-box" hidden><span id="where-name">Floor</span> <select id="where"></select></label>
+  <label>Show <select id="show"></select></label>
+  <label>Load <select id="load"></select></label>
+  <label id="scale-box" hidden>Scale <input id="scale" type="range" min="-2" max="2" step="0.1" value="0"></label>
+  <button id="play" hidden>Animate</button>
+  <span class="gap"></span>
+  <input id="find" list="names" placeholder="Find a member" aria-label="Find a member" autocomplete="off"><datalist id="names"></datalist>
+</header>
+<main>
+  <nav id="left" aria-label="What is shown">
+    <section><h2>Colour</h2><select id="colour" aria-label="Colour by"></select><div id="legend"></div></section>
+    <section><h2>Labels</h2><select id="labels" aria-label="Labels"></select></section>
+    <section><h2>Members</h2><div id="kinds"></div></section>
+    <section><h2>Stories <button class="link" id="all-stories">All</button> <button class="link" id="no-stories">None</button></h2><div id="stories"></div></section>
+  </nav>
+  <div id="stage">
+    <canvas id="gl" tabindex="0" aria-label="The building. Click a member to select it."></canvas><canvas id="over"></canvas>
+    <div id="caption"></div><div id="tip" hidden></div><div id="wait">Opening the model...</div>
+    <div id="tools"><button id="fit" title="Fit to the window (F)">Fit</button><button id="alone" title="Only the selected member and its neighbours" aria-pressed="false" disabled>Isolate</button></div>
+    <div id="help">Drag to turn, right drag to move, wheel to zoom</div>
+  </div>
+  <div id="grip-v" title="Drag to resize"></div>
+  <aside id="panel" aria-label="Selected member"></aside>
+</main>
+<div id="grip-h" title="Drag to resize"></div>
+<footer>
+  <div class="tabs" id="tabs" role="tablist"></div>
+  <div id="sheet"></div>
+</footer>
+<noscript>This page needs JavaScript.</noscript>
+{{data}}
+<script>
+{{script}}
+</script>
+</body>
+</html>
