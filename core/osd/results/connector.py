@@ -354,7 +354,8 @@ MAY_BE_EMPTY = ("Shell Uniform Load Sets", "Floor Object Connectivity", "Slab Pr
                 "Area Load Assignments - Uniform", "Frame Section Property Definitions - Concrete Rectangular",
                 "Frame Section Property Definitions - Concrete Beam Reinforcing",
                 "Frame Section Property Definitions - Concrete Column Reinforcing", "Material Properties - Concrete Data",
-                "Material Properties - Rebar Data")
+                "Material Properties - Rebar Data",
+                "Beam Object Connectivity", "Column Object Connectivity")      # a steel roof alone on its supports has no column
 _TABLES = {
     "Beam Object Connectivity": lambda t: t._frames("beam"),
     "Column Object Connectivity": lambda t: t._frames("column"),

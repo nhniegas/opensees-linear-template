@@ -272,7 +272,8 @@ def _cases(model, b, settings, ms, log, path) -> None:
     _ok(model.PropMaterial.SetMassSource_1(False, False, True, len(source), list(source), list(source.values())),
         "the mass source")
     floors = [b.level(s) for s in b.diaphragms]
-    if any(all(p is None or abs(p[2] - z) > 1.0 for chord in t.joints.values() for p in chord for z in floors) for t in b.trusses.values()):
+    rafters = any(f.kind == "beam" and not f.path and abs(f.i[2] - f.j[2]) > 1.0 for f in b.frames.values())
+    if rafters or any(all(p is None or abs(p[2] - z) > 1.0 for chord in t.joints.values() for p in chord for z in floors) for t in b.trusses.values()):
         _mass_at_joints(model, ms)
     if settings.pdelta and b.pdelta:
         rows = [{"LoadPattern": k, "ScaleFactor": v, "RelConTol": 0.0001 if not i else "",

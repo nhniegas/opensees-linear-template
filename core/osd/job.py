@@ -20,7 +20,7 @@ from osd import paths
 from osd.analysis.run import Analysis, Settings, analyze
 from osd.design.members import DesignOptions, MemberDesign, design_members
 from osd.loads.lateral import Seismic, Wind
-from osd.results.drift import DriftOptions, check_drift
+from osd.results.drift import DriftOptions, check_drift, no_drift
 from osd.steel.shapes import COLD
 
 KPH_PER_MPH = 1.609344
@@ -239,6 +239,8 @@ class Job:
                 run.notes.append("Spectrum scaled to 100 % of the static base shear"
                                  + ("" if run.irregularity.irregular else ": the judged irregularity types are not confirmed"))
         run.drift = check_drift(run.analysis, c.drift, run.options)
+        if run.drift is None:
+            run.notes.append(f"Story drift is not checked: {no_drift(run.analysis)}")
         return run
 
 

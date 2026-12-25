@@ -146,9 +146,10 @@ def run_loop(build, settings, design: DesignOptions | None = None, drift: DriftO
 
         bench.stage = "Drift of the final sizes"
         report = bench.drift_report()
-        failed = [f"{level}: {finding.text}" for level, finding in failures(report)]
+        failed = [f"{level}: {finding.text}" for level, finding in failures(report)] if report else []
         bench.log("")
-        bench.log("Drift of the final sizes: " + ("every check passes" if not failed else "FAILS"))
+        bench.log("Drift of the final sizes: " + ("not checked, the building has no columns" if report is None else
+                                                  "every check passes" if not failed else "FAILS"))
         for text in failed:
             bench.log("  " + text)
     for r in rho.values():

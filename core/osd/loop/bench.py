@@ -116,10 +116,11 @@ class OpenSeesBench(dl.Workbench):
     def drift_excess(self) -> dict:
         from etabs_api.workflows.drift_check import drift_excess
 
-        return drift_excess(self.drift_report())
+        report = self.drift_report()
+        return {} if report is None else drift_excess(report)
 
     def drift_report(self):
-        """The drift of the current sizes at every stiffness level."""
+        """The drift of the current sizes at every stiffness level. None: the building has no story drift."""
         if self.stale:
             self.solve()
         return check_drift(self.analysis, self.drift, self.design, lambda text: self.show("Drift check", text))

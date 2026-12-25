@@ -200,6 +200,7 @@ What holds a purlin is not in the model. Say it under `steel: purlins` in `desig
 | `sag_rods` | 0 | the weak-axis moment is that of a beam over the rods |
 | `lap` | 0 | over an inner support, each side: both purlins work together there |
 | `bearing` | 0 | length of the support under the flange, for web crippling; 0: the web hangs from a cleat |
+| `fly_braces` | `false` | a purlin holds only the upper flange of the rafter under it. `true`: braces run from the purlins to its lower flange too, which uplift presses |
 | `insulation`, `k_phi` | 0 | less strength under uplift; stiffness of the sheets against distortional buckling |
 
 - **The uplift rule has limits**: depth / flange 2.8 to 4.5, depth / t 60 to 170, depth up to 295 mm, Fy up to 410 MPa, laps of
@@ -211,6 +212,19 @@ What holds a purlin is not in the model. Say it under `steel: purlins` in `desig
 - **Not covered**: twisting by a load beside the shear centre, the forces of the braces (NSCP 554.3.2), the anchorage of the roof
   against sliding down (NSCP 554.6.3.1), sag rods and cleats, holes in the web, shapes without lips, fatigue.
 - `osd loop` takes the purlins from the list `beams`, C from C and Z from Z.
+
+### A steel roof on its supports
+
+The roof can be a job of its own, on supports at its rafter ends and with no columns: leave `seismic` and `wind` out of `criteria.yaml`
+and give the roof wind in `WUP` and `WDOWN`. There is then no story drift to check, and the report leaves out what belongs to concrete.
+
+- **A rafter over a ridge** is two beams that meet. They are checked as one rafter from support to support, in deflection and
+  in-plane buckling, unless something carries the ridge (a ridge beam, a column) or the joint is released.
+- **How the ends are held decides the forces.** Two pinned ends push outwards on what carries them; one end free to slide does not.
+  Model the end the detail really gives, and give the reactions to whoever designs the support, uplift too.
+- `osd check` warns when no brace lies in the plane of the roof.
+- Roof wind of the main frame and of components differ: a purlin has a small wind area and higher pressures, more so at the edges
+  (NSCP 207E). The pressures are the engineer's input.
 
 ### Steel frames for the earthquake
 
@@ -296,7 +310,8 @@ What differs, and why:
   roof gets 4 % more. The mass of a floor truss goes to its ends here (3 % more on that floor). With both taken as in ETABS,
   85 % of all forces on `truss1` are within 3 %, and the rest are small. Under gravity, live load and wind the axial forces are
   within 0.7 %, the main moments within 2.5 %. ETABS moves the mass of a pitched roof to the level of its story unless
-  that is switched off, which hides the force in the roof bracing. The generated model has it off.
+  that is switched off, which hides the force in the roof bracing and lengthens the periods of a roof with rafters. The generated
+  model has it off for both.
 - **Round columns.** ETABS's torsion constant is 2.6 % low.
 - **Period cap.** ETABS with typed Ca and Cv caps T at 1.4 TA in some models and 1.3 TA in others. Here NSCP 208.5.2.2
   applies: 1.3 TA in Zone 4.
@@ -328,6 +343,11 @@ At equal sizes every design ratio agrees within 0.002 and every story drift with
 
 Two ratios are in use for beams. The report gives demand over the strength of the **bars chosen**. The pictures, the batch
 table and the loop give the use of the **section's limits** (most steel, most shear, deflection), which is what decides a size.
+
+## Drawings without AutoCAD
+
+`plot: python` in `job/drawings.yaml` prints the sheets without AutoCAD: same page size and layout, letters drawn with the pen of
+their colour (slightly heavier than from AutoCAD). It gives PDF and DXF. **DWG files and a title block kept as a DWG need AutoCAD.**
 
 ## Not covered
 

@@ -110,7 +110,7 @@ def member_report(ours: pd.DataFrame, ref: pd.DataFrame, show: int = 12, print=p
         g["force"] = f
         rows.append(g.reset_index())
     r = pd.concat(rows)
-    print(r.pivot_table(index="case", columns="force", values="pct", aggfunc="max")[FORCES].round(2).to_string())
+    print(r.pivot_table(index="case", columns="force", values="pct", aggfunc="max").reindex(columns=FORCES).round(2).to_string())
     print(f"share of member forces within 3 %: {100 * (r['pct'] <= 3).mean():.2f} %")
     print(r[r["pct"] > 3].sort_values("pct", ascending=False).head(show).round(2).to_string())
     return r

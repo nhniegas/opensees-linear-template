@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from osd.model.member import axes
+from osd.steel.shapes import COLD
 
 ALONG = 0.5                 # a beam holds a column sideways along a direction when it lies within 60 degrees of it
 ACROSS = 0.5                # a beam holds a flange when it meets it at 30 degrees or more
@@ -100,6 +101,52 @@ class Framing:
                 out.append(s)
         return out
 
+    def _cold(self, name: str) -> bool:
+        s = self.b.sections[self.b.frames[name].section]
+        return s.steel and s.shape.kind in COLD
+
+    def on_one_flange(self, name: str, fly_braces) -> list[float]:
+        """Places inside a hot-rolled beam where only cold-formed purlins cross it. They lie on its upper flange and leave the
+        lower one free, unless a diagonal goes from the purlin down to it: ``fly_braces(purlin)``."""
+        if self._cold(name):
+            return []
+        out = []
+        for node, s in self.nodes[name][1:-1]:
+            others = [g for g in self.at[node] if g != name and self.b.frames[g].kind != "brace"]
+            if others and not self._fixed(node) and all(self._cold(g) and not fly_braces(g) for g in others):
+                out.append(s)
+        return out
+
+    def roof_line(self, name: str) -> list[str]:
+        """The beams that may make one rafter with this one, in order: they meet end to end with a rigid joint, in one line in
+        plan, at a ridge or where the slope changes, with no column or support there. Whether something else carries that
+        joint is seen from the forces (``members.rafter``)."""
+        def after(own: str, end: int) -> str:
+            f, node = self.b.frames[own], self.nodes[own][end][0]
+            if self._fixed(node) or "M3" in (f.release_j if end else f.release_i) or any(self.b.frames[g].kind == "column" for g in self.at[node]):
+                return ""
+            u = self.direction(own, node)
+            for g in sorted(self._beams_at(node, own)):
+                q = self.b.frames[g]
+                where = [k for k in (0, -1) if self.nodes[g][k][0] == node]
+                if q.truss or q.path or not where or "M3" in (q.release_j if where[0] else q.release_i):
+                    continue
+                v = self.direction(g, node)
+                if abs(u[0] * v[1] - u[1] * v[0]) < 0.02 * np.hypot(*u[:2]) * np.hypot(*v[:2]) and np.linalg.norm(np.cross(u, v)) > 0.005:
+                    return g
+            return ""
+        f = self.b.frames[name]
+        line = [name]
+        if f.truss or f.path or f.kind != "beam":
+            return line
+        for end in (0, -1):
+            own, at = name, end
+            while (g := after(own, at)) and g not in line:
+                node = self.nodes[own][at][0]
+                line.insert(0, g) if end == 0 else line.append(g)
+                own, at = g, -1 if self.nodes[g][0][0] == node else 0
+        return line
+
     def end_alone(self, name: str, end: int) -> bool:
         """Whether nothing is at this end (0 or 1) of the member."""
         node = self.nodes[name][-end][0] if end else self.nodes[name][0][0]
@@ -159,11 +206,14 @@ class Framing:
         notes = ["nothing in the model holds the end of this chord sideways: taken as held there"] if loose else []
         return Bracing(panels, panels if held else max(b - a for a, b in near), inside, inside, held, notes=notes)
 
-    def beam(self, f, slab_holds: bool) -> Bracing:
+    def beam(self, f, slab_holds: bool, fly_braces=lambda purlin: False) -> Bracing:
         inside = [0.0, *self.crossed(f.name), f.length]
+        loose = self.on_one_flange(f.name, fly_braces)
+        lower = [p for p in inside if p not in loose]
         held = slab_holds and self.under_slab(f)
         free = self.end_alone(f.name, 0), self.end_alone(f.name, 1)
-        return Bracing(f.length, _widest(inside), inside, inside, held, free, (2.0, 2.0) if any(free) else (1.0, 1.0))
+        notes = ["the purlins hold its upper flange only: under uplift the lower one is held where other members meet it"] if loose else []
+        return Bracing(f.length, _widest(inside), inside, lower, held, free, (2.0, 2.0) if any(free) else (1.0, 1.0), notes=notes)
 
     # ---- columns ----
     def _held(self, node: int, along: np.ndarray, column: str) -> bool:
@@ -207,8 +257,8 @@ class Framing:
         inside = [0.0, *(s for _, s in self.nodes[f.name][1:-1]), f.length]
         return Bracing(_widest(inside), f.length, [0.0, f.length], [0.0, f.length])
 
-    def of(self, f, slab_holds: bool) -> Bracing:
-        return self.chord(f, slab_holds) if f.chord else self.beam(f, slab_holds) if f.kind == "beam" else self.brace(f) if f.kind == "brace" else self.column(f)
+    def of(self, f, slab_holds: bool, fly_braces=lambda purlin: False) -> Bracing:
+        return self.chord(f, slab_holds) if f.chord else self.beam(f, slab_holds, fly_braces) if f.kind == "beam" else self.brace(f) if f.kind == "brace" else self.column(f)
 
 
 def _widest(places) -> float:

@@ -131,6 +131,10 @@ class _Content:
         self.number = str(self.project.get("document_no") or self.project.get("job_number") or "")
         self.revision = str(self.project.get("revision") or "R0")
         self.version = facts.opensees_version()
+        b = self.building
+        used = {b.sections[f.section].material for f in b.frames.values()} | {w.material for w in b.walls.values()}
+        used |= {x.material for x in b.slabs.values() if not x.opening}
+        self.concrete = any(not getattr(b.materials[m], "steel", False) for m in used)      # a steel roof alone has none
 
     def fact(self, key: str, label: str) -> str:
         """A given value, or red words that are listed in Part G."""
@@ -196,7 +200,7 @@ def _summary(r: Report, c: _Content) -> None:
     r.heading(1, "Executive summary", new_page=True)
     r.text(c.project.get("scope") or
            f"This report gives the linear analysis and the member design of {c.title} to NSCP 2015. The structure was "
-           f"analysed in OpenSees and its beams, columns and beam-column joints were designed from those forces.")
+           f"analysed in OpenSees and its {'beams, columns and beam-column joints' if c.concrete else 'steel members'} were designed from those forces.")
     if c.failing:
         r.text("**The design is not finished: the checks below fail.** Each has to be resolved before the design is issued.",
                after=4, keep=True)
@@ -258,7 +262,7 @@ def _basis(r: Report, c: _Content, views) -> None:
     r.heading(1, PART["A"], new_page=True)
     r.heading(2, "A1  Project and structure")
     top, base = max(x.top for x in _levels(c)), b.base
-    system = c.project.get("system") or ("Special reinforced concrete moment-resisting frames" if c.options.smrf and not b.walls
+    system = c.project.get("system") or ("Special reinforced concrete moment-resisting frames" if c.options.smrf and not b.walls and len(c.columns)
                                          else c.fact("system", "Structural system"))
     r.table(["Item", "Value"],
             [["Structure", c.title], ["Location", c.fact("location", "Location")], ["Use", c.fact("occupancy", "Occupancy")],
@@ -283,9 +287,10 @@ def _basis(r: Report, c: _Content, views) -> None:
     for x in b.slabs.values():
         if not x.opening:
             used[x.material].add("slabs")
-    r.table(["Material", "f'c (MPa)", "Ec (MPa)", "Unit weight (kN/m3)", "Used in"],
-            [[m, _n(b.materials[m].fc, 2), _n(b.materials[m].E, 0), _n(b.materials[m].weight * 1e6, 2), ", ".join(sorted(v))]
-             for m, v in sorted(used.items()) if not getattr(b.materials[m], "steel", False)], [16, 14, 16, 22, 32], "Concrete", right=(1, 2, 3))
+    if c.concrete:
+        r.table(["Material", "f'c (MPa)", "Ec (MPa)", "Unit weight (kN/m3)", "Used in"],
+                [[m, _n(b.materials[m].fc, 2), _n(b.materials[m].E, 0), _n(b.materials[m].weight * 1e6, 2), ", ".join(sorted(v))]
+                 for m, v in sorted(used.items()) if not getattr(b.materials[m], "steel", False)], [16, 14, 16, 22, 32], "Concrete", right=(1, 2, 3))
     steels = {m: v for m, v in used.items() if getattr(b.materials[m], "steel", False)}
     if steels:
         r.table(["Material", "Fy (MPa)", "Fu (MPa)", "E (MPa)", "Used in"],
@@ -294,11 +299,12 @@ def _basis(r: Report, c: _Content, views) -> None:
     bars = c.options.beam_bars, c.options.column_bars
     fy = sorted({_n(v, 0) for t in (_raw(c, "beams"), _raw(c, "columns")) for k in ("fy", "fy_MPa") if k in t
                  for v in facts.numbers(t[k]).dropna().unique()})
-    r.table(["Item", "Beams", "Columns"],
-            [["Main bars (mm)", _n(bars[0].get("dm"), 0), _n(bars[1].get("dmain"), 0)],
-             ["Stirrups and ties (mm)", _n(bars[0].get("ds"), 0), _n(bars[1].get("dties"), 0)],
-             ["Clear cover (mm)", _n(bars[0].get("cc"), 0), _n(bars[1].get("cover"), 0)],
-             ["fy of the main bars (MPa)", ", ".join(fy) or "-", ", ".join(fy) or "-"]], [40, 30, 30], "Reinforcement", right=(1, 2))
+    if c.concrete:
+        r.table(["Item", "Beams", "Columns"],
+                [["Main bars (mm)", _n(bars[0].get("dm"), 0), _n(bars[1].get("dmain"), 0)],
+                 ["Stirrups and ties (mm)", _n(bars[0].get("ds"), 0), _n(bars[1].get("dties"), 0)],
+                 ["Clear cover (mm)", _n(bars[0].get("cc"), 0), _n(bars[1].get("cover"), 0)],
+                 ["fy of the main bars (MPa)", ", ".join(fy) or "-", ", ".join(fy) or "-"]], [40, 30, 30], "Reinforcement", right=(1, 2))
     _loads(r, c)
     _combinations(r, c)
     r.heading(2, "A6  Analysis model")
@@ -311,11 +317,18 @@ def _basis(r: Report, c: _Content, views) -> None:
             ["Strong column", "Sum of column Mn at least 1.2 times that of the beams", "NSCP 418.7.3.2 (ACI 18.7.3.2)"],
             ["Beam deflection", f"L/360 live, L/{c.options.long_limit} after attachment of partitions", "NSCP Table 424.2.2 (ACI Table 24.2.2)"],
             ["Stability", "theta over 0.10: P-delta to be included", "NSCP 208.6.3"]]
+    if not c.concrete:
+        rows = []
     if limit:
         rows.insert(4, ["Seismic story drift", f"0.7 R times the elastic drift, not over {limit:.3f} h", "NSCP 208.6.4, 208.6.5"])
         rows.insert(5, ["Wind story drift", f"h / {c.drift.wind_denominator:.0f}", "Project limit; NSCP 207 sets none"])
-    r.table(["Check", "Criterion", "Reference"], rows, [22, 43, 35], "Acceptance criteria")
-    if c.options.choices():
+    if len(c.steel):
+        o = c.design.steel.options
+        rows += [["Strength of steel members", "Demand / design strength not over 1.0 (LRFD)", "NSCP Chapter 5; cold-formed: its Part 3"],
+                 ["Deflection of steel beams", f"L/{o.live_limit:g} live, L/{o.total_limit:g} dead and live", "The engineer's; NSCP 512.3 gives no numbers"]]
+    if rows:
+        r.table(["Check", "Criterion", "Reference"], rows, [22, 43, 35], "Acceptance criteria")
+    if c.concrete and c.options.choices():
         r.table(["Item", "Choice of the engineer", "Reference"], [list(x) for x in c.options.choices()], [25, 42, 33],
                 "Design choices that leave a check out or change its rule")
 
@@ -386,8 +399,8 @@ def _combinations(r: Report, c: _Content) -> None:
     q = c.settings.seismic
     r.table(["No.", "Combination", "Number"], [[k[0], k[1], str(n)] for k, n in found.items()], [14, 70, 16],
             "Strength combinations (NSCP 203.3)", right=(2,),
-            note="EQ and RSA: static and spectrum earthquake, full in one direction with 30 % of the other, both signs and both accidental "
-                 "eccentricities. f is the live load factor of NSCP 203.3.1."
+            note=("EQ and RSA: static and spectrum earthquake, full in one direction with 30 % of the other, both signs and both accidental "
+                  "eccentricities. " if q else "") + "f is the live load factor of NSCP 203.3.1."
                  + (f" Ev = 0.5 Ca I D = {0.5 * q.ca * q.importance:.2f} D and rho = {c.options.rho:.2f} (NSCP 208.6.1)." if q else ""))
 
 
@@ -397,11 +410,15 @@ def _model(r: Report, c: _Content) -> None:
     r.heading(1, PART["B"], new_page=True)
     r.heading(2, "B1  Assumptions")
     b = c.building
-    lines = [f"Beams and columns are elastic frame elements with shear deformation ({len(b.frames)} members); moments of inertia as in the drift table of Part C.",
-             "Slabs are membranes: their load goes to the beams and walls by tributary area. They give no bending stiffness.",
-             "Each floor with a slab is a rigid diaphragm.",
+    lines = [f"Beams and columns are elastic frame elements with shear deformation ({len(b.frames)} members)"
+             + ("; moments of inertia as in the drift table of Part C." if c.drift is not None else "."),
              f"P-delta is {'included in the analysis' if s.pdelta else 'not included'}.",
-             "The spectrum is that of NSCP Figure 208-3 (208.5.3.2) with 5 % damping; modes are combined by CQC."]
+             ]
+    if b.slabs:
+        lines[1:1] = ["Slabs are membranes: their load goes to the beams and walls by tributary area. They give no bending stiffness.",
+                      "Each floor with a slab is a rigid diaphragm."]
+    if s.seismic:
+        lines.append("The spectrum is that of NSCP Figure 208-3 (208.5.3.2) with 5 % damping; modes are combined by CQC.")
     if b.walls:
         lines.insert(1, f"Walls are shell elements ({len(b.walls)} panels).")
     if s.modes is not None and a.modes is not None:
@@ -442,8 +459,11 @@ def _seismic(r: Report, c: _Content) -> None:
     t = facts.modes(a)
     r.table(list(t.columns), _cells(t, {"T (s)": 3, **{x: 1 for x in t.columns[2:]}}), [10, 18, 18, 18, 18, 18], "Modes", right=tuple(range(6)))
     low = min(t["Sum UX (%)"].iloc[-1], t["Sum UY (%)"].iloc[-1])
-    r.text(f"At least 90 % of the mass has to take part in each direction (NSCP 208.5.3.5.2): {low:.1f} %, "
-           + ("**OK**." if low >= 90 else "**NOT OK: more modes are needed**."))
+    if q:
+        r.text(f"At least 90 % of the mass has to take part in each direction (NSCP 208.5.3.5.2): {low:.1f} %, "
+               + ("**OK**." if low >= 90 else "**NOT OK: more modes are needed**."))
+    else:
+        r.text(f"{low:.1f} % of the mass takes part in the weaker direction. The model has no earthquake load: nothing is designed with these modes.")
     if q:
         r.heading(2, "C2  Static base shear")
         r.text("V = Cv I W / (R T), not over 2.5 Ca I W / R and not under 0.11 Ca I W or, in Zone 4, 0.8 Z Nv I W / R (NSCP 208.5.2.1). "

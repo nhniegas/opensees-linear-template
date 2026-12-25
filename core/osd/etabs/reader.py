@@ -19,7 +19,7 @@ Frame Assignments - Insertion Point|Frame Assignments - End Length Offsets|Frame
 Element Forces - Beams|Element Forces - Columns|Element Forces - Braces|Objects and Elements - Shells
 """.strip().replace("\n", "|").split("|")
 FLOORS = ("Mass Summary by Diaphragm", "Centers Of Mass And Rigidity", "Diaphragm Center Of Mass Displacements", "Diaphragm Forces",
-          "Story Drifts", "Story Max Over Avg Drifts", "Story Max Over Avg Displacements", "Story Stiffness")
+          "Story Drifts", "Story Max Over Avg Drifts", "Story Max Over Avg Displacements", "Story Stiffness", "Story Forces")
 
 
 def read_model(connector, analyse: bool = True) -> dict:

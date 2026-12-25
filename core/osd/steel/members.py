@@ -17,6 +17,7 @@ import pandas as pd
 from osd import paths  # noqa: F401 - puts the sdt copy on the path
 from osd.steel import nscp
 from osd.steel.frames import Frames, connection_table, fill_roles, joint_table
+from osd.model.member import axes
 from osd.steel.framing import Bracing, Framing, _widest
 from osd.steel.seismic import Role, member_checks, systems
 from osd.steel.shapes import COLD, OPEN, Shape, principal
@@ -28,7 +29,8 @@ UNITS = np.array([1e-3, 1e-3, 1e-3, 1e-6, 1e-6, 1e-6])            # to kN and kN
 SMALL_TORSION = 1.0                                               # MPa of plain Saint-Venant stress: less is not looked at
 SLENDER = 200.0                                                   # 505.2, user note: preferably not more
 LONG_TIE = 300.0                                                  # 504.1, user note: L/r of a member in tension
-PURLINS = {"sheathing": "none", "sag_rods": 0, "bearing": 0.0, "lap": 0.0, "insulation": 0.0, "k_phi": 0.0}        # osd.steel.purlins
+PURLINS = {"sheathing": "none", "sag_rods": 0, "bearing": 0.0, "lap": 0.0, "insulation": 0.0, "k_phi": 0.0,       # osd.steel.purlins
+           "fly_braces": False}                                                                                   # osd.steel.framing
 SHEATHING = ("none", "through_fastened")
 OVERRIDES = ("Kx", "Ky", "Lx", "Ly", "Lb", "Cb", "net_area", "leg", "stitches", *PURLINS)
 LEGS = ("long", "short", "centroid")
@@ -76,6 +78,8 @@ class SteelOptions:
                 raise ValueError(f"steel {name}: sheathing is {' or '.join(SHEATHING)}, not {wide['sheathing']!r}")
             if any(float(v) < 0 for k, v in wide.items() if k != "sheathing") or int(wide.get("sag_rods", 0)) != wide.get("sag_rods", 0):
                 raise ValueError(f"steel {name}: the values of purlins are 0 or more, sag_rods a whole number")
+            if not isinstance(wide.get("fly_braces", False), bool):
+                raise ValueError(f"steel {name}: fly_braces is true or false, not {wide['fly_braces']!r}")
         for name, given in (self.members or {}).items():
             wrong = set(given or {}) - set(OVERRIDES)
             if wrong:
@@ -386,9 +390,36 @@ def _signed(fixed: np.ndarray, loose: np.ndarray, names: list[str]):
     return np.concatenate(out), np.concatenate(spectral), which, np.concatenate(source)
 
 
-def deflections(analysis, connector, framing: Framing, f, rows: np.ndarray, x: np.ndarray, E: float, inertia: float) -> dict:
+def rafter(connector, framing: Framing, f, stations) -> list[str]:
+    """The beams that span as one with this one over a ridge: where they meet they hold the joint up themselves. Where a ridge
+    beam carries them, each spans by itself. ``stations(name)``: rows in the results and places."""
+    from design.concrete.beams.deflection import COMBO_FULL
+
+    line, b = framing.roof_line(f.name), framing.b
+    if len(line) == 1 or COMBO_FULL not in {c.name for c in connector.combinations}:
+        return [f.name]
+    F = connector.results(COMBO_FULL, "F")[0][3]
+
+    def push(name: str, node: int) -> float:              # of the end of the beam on the joint, down
+        g, end = b.frames[name], int(framing.nodes[name][-1][0] == node)
+        at = F[stations(name)[0][-1 if end else 0]]
+        up = float(at[:3] @ np.array(axes(g.i, g.j, g.angle))[:, 2])
+        return up if end else -up
+    parts = [[line[0]]]
+    for one, two in zip(line, line[1:]):
+        node = ({framing.nodes[one][k][0] for k in (0, -1)} & {framing.nodes[two][k][0] for k in (0, -1)}).pop()
+        if push(one, node) + push(two, node) > 1.0:
+            parts.append([two])
+        else:
+            parts[-1].append(two)
+    return next(p for p in parts if f.name in p)
+
+
+def deflections(analysis, connector, framing: Framing, f, rows: np.ndarray, x: np.ndarray, E: float, inertia: float,
+                line: list[str] | None = None) -> dict:
     """Largest deflection between the ends under live load, and under dead and live load, mm. The curve of the member is
-    M / EI integrated twice between its stations; a beam curved in plan and a free end take the joints of the analysis."""
+    M / EI integrated twice between its stations; a beam curved in plan and a free end take the joints of the analysis.
+    ``line``: the beams that make one rafter with it: its deflection is then from the line between the ends of all of them."""
     from design.concrete.beams.deflection import COMBO_DEAD, COMBO_FULL, COMBO_ROOF
 
     known = {c.name for c in connector.combinations}
@@ -403,6 +434,17 @@ def deflections(analysis, connector, framing: Framing, f, rows: np.ndarray, x: n
     carried = [framing.carried_end(f.name, 0, shear[0]), framing.carried_end(f.name, 1, shear[-1])]
     nodes = framing.nodes[f.name]
     start, end = x[0] if "M3" in f.release_i else 0.0, x[-1] if "M3" in f.release_j else f.length
+    ends = {}
+    if line and len(line) > 1:                            # its two outer joints, and how far along the rafter its own ones are
+        mine, b = {n for n, _ in (nodes[0], nodes[-1])}, analysis.building
+        first = next(k for k in (0, -1) if framing.nodes[line[0]][k][0] not in {n for n, _ in framing.nodes[line[1]]})
+        last = next(k for k in (0, -1) if framing.nodes[line[-1]][k][0] not in {n for n, _ in framing.nodes[line[-2]]})
+        a, z = framing.nodes[line[0]][first][0], framing.nodes[line[-1]][last][0]
+        if all(framing._fixed(n) or any(b.frames[g].kind == "column" or n not in (framing.nodes[g][0][0], framing.nodes[g][-1][0])
+                                        for g in framing.at[n] - set(line)) for n in (a, z)):
+            p, whole = np.array(analysis.mesh.xyz[a][:2]), math.dist(analysis.mesh.xyz[a][:2], analysis.mesh.xyz[z][:2])
+            ends = {n: math.dist(p, analysis.mesh.xyz[n][:2]) / whole for n in mine}
+            carried = [True, True]
     span = end - start if all(carried) and not f.path else math.dist(f.i, f.j)
     if all(carried) and not f.path:                       # a beam that goes on over supports: the widest of its spans
         full = forces[COMBO_FULL][:, 1]
@@ -424,9 +466,15 @@ def deflections(analysis, connector, framing: Framing, f, rows: np.ndarray, x: n
         k, steps = M / (E * inertia), np.diff(at)
         slope = np.concatenate([[0.0], np.cumsum((k[1:] + k[:-1]) / 2 * steps)])
         y = np.concatenate([[0.0], np.cumsum(slope[:-1] * steps + (2 * k[:-1] + k[1:]) / 6 * steps ** 2)])
-        return -(y - y[-1] * (at - start) / (end - start))
+        own = -(y - y[-1] * (at - start) / (end - start))
+        if ends:                                          # and the ends of this part of the rafter go down too
+            down = [-(moves[c][n] - moves[c][a] - (moves[c][z] - moves[c][a]) * ends[n]) for n in (nodes[0][0], nodes[-1][0])]
+            own += down[0] + (down[1] - down[0]) * (at - start) / (end - start)
+        return own
     shape = {c: curve(c) for c in combos}
     most = max(float(np.abs(forces[c][:, 5]).max()) for c in combos[1:])
+    if ends:
+        span = whole
     live = [np.abs(shape[c] - shape[COMBO_DEAD]).max() for c in combos[1:]]
     total = [np.abs(shape[c]).max() for c in combos[1:]]
     return {"live": float(max(live)), "total": float(max(total)), "span": span if all(carried) else 2 * span,
@@ -467,9 +515,13 @@ def gather(analysis, connector, forces: CombinedForces, options: SteelOptions, f
         # a flange that is welded on at an end cannot bend sideways there; one on a shear tab can
         held = tuple(not r and not framing.end_alone(f.name, k) for k, r in enumerate((f.release_i, f.release_j)))
         s = b.sections[f.section]
+        line = rafter(connector, framing, f, forces.stations) if f.kind == "beam" else [f.name]
+        bracing = framing.of(f, options.slab_braces_beams, lambda purlin: options.purlin(purlin)["fly_braces"])
+        if len(line) > 1:                                 # in its plane a rafter buckles over the ridge, not between ridge and support
+            bracing.x = sum(b.frames[g].length for g in line)
         out[f.name] = Demand(
-            f.name, f.kind, f.story, f.section, f.length, x, both, spectral, which, framing.of(f, options.slab_braces_beams), held,
-            f.curved, deflections(analysis, connector, framing, f, rows, x, b.materials[s.material].E, s.i33 * f.mods.get("I33", 1.0)),
+            f.name, f.kind, f.story, f.section, f.length, x, both, spectral, which, bracing, held,
+            f.curved, deflections(analysis, connector, framing, f, rows, x, b.materials[s.material].E, s.i33 * f.mods.get("I33", 1.0), line),
             (fixed[source][..., 3], loose[source][..., 3]), (np.abs(fixed) + loose)[source][..., 5],
             (framing.nodes[f.name][0][0], framing.nodes[f.name][-1][0]), frames.roles.get(f.name), truss=f.truss, part=f.part)
     return out

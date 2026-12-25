@@ -225,6 +225,11 @@ def check_model(b: Building) -> list[tuple[str, str]]:
     for s in b.stories:
         if any(x.story == s.name for x in b.slabs.values()) and s.name not in b.diaphragms:
             out.append(("WARN", f"story {s.name} has slabs and no rigid diaphragm"))
+    rafters = [f.name for f in b.frames.values() if f.kind == "beam" and not f.truss and not f.path and b.sections[f.section].steel
+               and abs(f.i[2] - f.j[2]) > 1.0 and f.story not in b.diaphragms]
+    if rafters and not any(f.kind == "brace" and not f.truss for f in b.frames.values()):
+        out.append(("WARN", f"no brace lies in the plane of the roof: only the weak axis of the {len(rafters)} rafters ({rafters[0]}, ...) "
+                            "keeps it from racking, and purlins and struts then move with them. Add the bracing, or say what holds the roof"))
     if not b.mass_source:
         out.append(("WARN", "no mass source: no modal, spectrum or seismic weight"))
     if not out:
@@ -271,7 +276,9 @@ def check_results(analysis, tolerance: float = 1e-3) -> list[tuple[str, str]]:
         out.append(("OK", f"loads and reactions agree in {len({r[0] for r in rows})} static cases"))
     if analysis.modes is not None:
         share = analysis.modes.mass_ratio[:, :2].sum(axis=0)
-        low = share.min() < MODAL_MASS
-        out.append(("FAIL" if low else "OK", f"modal mass X {share[0]:.1%}, Y {share[1]:.1%} in "
-                    f"{len(analysis.modes.periods)} modes (at least 90 %: NSCP 208.5.3.5.2)"))
+        text = f"modal mass X {share[0]:.1%}, Y {share[1]:.1%} in {len(analysis.modes.periods)} modes"
+        if analysis.settings.seismic is None:              # the modes are shown, no force comes from them
+            out.append(("OK", f"{text}: criteria.yaml has no earthquake, nothing is designed with them"))
+        else:
+            out.append(("FAIL" if share.min() < MODAL_MASS else "OK", f"{text} (at least 90 %: NSCP 208.5.3.5.2)"))
     return out

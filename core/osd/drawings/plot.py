@@ -11,6 +11,7 @@ from osd.drawings.sheets import CHECK_LAYER, PAPER
 
 # plotted width (mm) of the layer colours, as the office plot style prints them
 PENS = {5: 0.53, 6: 0.45, 7: 0.45, 4: 0.40, 2: 0.30, 1: 0.18, 3: 0.15, 8: 0.09, 9: 0.18, 240: 0.18}
+LETTERS = ("TEXT", "MTEXT", "ATTRIB", "ATTDEF")
 GREY = (8, 250, 251, 252, 253, 254, 255)
 
 
@@ -57,6 +58,27 @@ def python_pdf(dxf: Path, layout: str, pdf: Path) -> None:
     from ezdxf.lldxf.types import DXFTag
     from ezdxf.math import BoundingBox2d
 
+    class Strokes(PyMuPdfBackend):
+        """The letters of an SHX font come as hairline outlines of its TrueType copy: drawn with the pen of the text, as AutoCAD does."""
+        def __init__(self):
+            super().__init__()
+            self.pen_letters: list[bool] = []
+
+        def enter_entity(self, entity, properties) -> None:
+            style = doc.styles.get(entity.dxf.get("style", "Standard")) if entity.dxftype() in LETTERS and doc.styles.has_entry(
+                entity.dxf.get("style", "Standard")) else None
+            self.pen_letters.append(style is not None and Path(style.dxf.font or "txt").suffix.lower() in ("", ".shx"))
+
+        def exit_entity(self, entity) -> None:
+            self.pen_letters.pop()
+
+        def draw_filled_paths(self, paths, properties) -> None:
+            paths = tuple(paths)
+            super().draw_filled_paths(paths, properties)
+            if self.pen_letters and self.pen_letters[-1]:
+                for p in paths:
+                    self.draw_path(p.clone(), properties)                   # a record is moved in place: not the same one twice
+
     doc = ezdxf.readfile(dxf)
     colours = {la.dxf.name: abs(la.dxf.color) for la in doc.layers}
 
@@ -83,7 +105,7 @@ def python_pdf(dxf: Path, layout: str, pdf: Path) -> None:
     page = doc.layouts.get(layout)
     scale = min((v.get_scale() for v in page.query("VIEWPORT") if v.dxf.id != 1), default=1.0)
     doc.header["$LTSCALE"] = doc.header.get("$LTSCALE", 1.0) * scale
-    backend = PyMuPdfBackend()
+    backend = Strokes()
     config = Configuration(background_policy=BackgroundPolicy.WHITE, lineweight_policy=LineweightPolicy.ABSOLUTE,
                            max_flattening_distance=0.05, min_dash_length=0.1 * scale)
     Pens(RenderContext(doc), backend, config=config).draw_layout(page)

@@ -14,6 +14,7 @@ import pandas as pd
 
 from osd.analysis.run import Settings, analyze
 from osd.design.members import DesignOptions, connect
+from osd.loads.lateral import LATERAL_WIND
 from osd.results.story import StoryResults, centre_table, corner_table
 
 CORNERS, CENTRE = "corners", "center"
@@ -42,10 +43,23 @@ def with_inertia(b, beam: float, column: float, at_least_modelled: bool):
     return out
 
 
+def no_drift(analysis) -> str:
+    """Why this building has no story drift to check, or nothing."""
+    b, s = analysis.building, analysis.settings
+    if not any(f.kind == "column" for f in b.frames.values()):
+        return "it has no columns (a roof on its supports)"
+    if s.seismic is None and not any(n in analysis.names() for n in LATERAL_WIND) and s.wind is None:
+        return "it has no earthquake and no wind sideways"
+    return ""
+
+
 def check_drift(analysis, options: DriftOptions, design: DesignOptions, log=lambda text: None):
-    """sdt's ``DriftReport`` from OpenSees results."""
+    """sdt's ``DriftReport`` from OpenSees results. None: there is no story drift (``no_drift``)."""
     from etabs_api.workflows import drift_check as dc
     from etabs_api.workflows import model_check as mc
+
+    if no_drift(analysis):
+        return None
 
     s = analysis.settings
     only = {n: c for n, c in s.seismic_cases.items() if not c[2]}
@@ -53,7 +67,7 @@ def check_drift(analysis, options: DriftOptions, design: DesignOptions, log=lamb
     settings: Settings = replace(s, seismic_cases=only, spectra=spectra)
     report = dc.DriftReport(model_path=analysis.building.title, reference=options.reference, wind_denominator=options.wind_denominator,
                             seismic=options.seismic)
-    r = s.seismic.r
+    r = s.seismic.r if s.seismic else 1.0                  # without an earthquake: wind only
     for level in dc.stiffness_levels(options.service_factor):
         if level.as_modelled:
             a = analysis
