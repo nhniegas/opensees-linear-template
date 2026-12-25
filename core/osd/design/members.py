@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 import pandas as pd
 
 from osd import paths  # noqa: F401 - puts the sdt copy on the path
+from osd.design.curved import TABLE as CURVED
+from osd.design.curved import curved_table, finish_beams, joint_tables, plain_names
 from osd.results.connector import ModelTables
 
 
@@ -137,8 +139,12 @@ def extract(connector: ModelTables, options: DesignOptions) -> tuple[dict[str, p
     from design.concrete.workflow import extract as sdt_extract
     from etabs_api.workflows.analysis_forces import ForceOptions
 
-    return sdt_extract(connector, strength_combinations(connector.combinations, options.seismic),
-                       ForceOptions(reduce_live=options.reduce_live, pattern_factor=options.pattern_factor))
+    tables, notes = sdt_extract(connector, strength_combinations(connector.combinations, options.seismic),
+                                ForceOptions(reduce_live=options.reduce_live, pattern_factor=options.pattern_factor))
+    curved = curved_table(connector)
+    if curved is not None:
+        tables[CURVED] = curved
+    return tables, notes
 
 
 def design_beams(tables: dict, options: DesignOptions, progress=None, load_path=None) -> pd.DataFrame:
@@ -147,21 +153,32 @@ def design_beams(tables: dict, options: DesignOptions, progress=None, load_path=
     unknown = set(options.earth_cover_stories) - set(tables["FRAME DATA"]["Story"].astype(str))
     if unknown:
         raise ValueError(f"earth_cover_stories: no members at {', '.join(sorted(unknown))}")
-    return sdt_beams(tables, options.smrf, options.gravity_combo, options.beam_bars,
-                     long_limit_divisor=options.long_limit, progress=progress, carrier_depth=options.carrier_depth,
-                     compatibility_torsion=options.compatibility_torsion,
-                     office_bar_spacing=options.office_bar_spacing, load_path=load_path,
-                     earth_cover_stories=options.earth_cover_stories, exempt_short_spans=options.exempt_short_spans,
-                     deflection_stages=options.stages(), deflection_flanges=options.deflection_flanges,
-                     girder_continuity=options.girder_continuity)
+    def design(tables, compatibility, continuity, path):
+        return sdt_beams(tables, options.smrf, options.gravity_combo, options.beam_bars,
+                         long_limit_divisor=options.long_limit, progress=progress, carrier_depth=options.carrier_depth,
+                         compatibility_torsion=compatibility, office_bar_spacing=options.office_bar_spacing, load_path=path,
+                         earth_cover_stories=options.earth_cover_stories, exempt_short_spans=options.exempt_short_spans,
+                         deflection_stages=options.stages(), deflection_flanges=options.deflection_flanges,
+                         girder_continuity=continuity)
+
+    if CURVED in tables and load_path is None:
+        from design.concrete.beams.design import load_path_pushes
+
+        load_path = load_path_pushes(tables, options.gravity_combo)
+    results = design(tables, options.compatibility_torsion, options.girder_continuity, load_path)
+    return finish_beams(results, tables, lambda t: design(t, False, False, load_path), options, load_path)
 
 
 def design_columns(tables: dict, beams: pd.DataFrame, options: DesignOptions, progress=None):
     from design.concrete.columns.design import design_columns as sdt_columns
 
-    return sdt_columns(tables, beams, options.smrf, **options.column_bars, progress=progress,
-                       continuous_vertical_bars=options.continuous_bars, bottom_story_cover=options.bottom_cover,
-                       check_top_level=options.check_top_level, check_foundation_level=options.check_foundation_level)
+    given, beams_there = joint_tables(tables, beams)
+    out = sdt_columns(given, beams_there, options.smrf, **options.column_bars, progress=progress,
+                      continuous_vertical_bars=options.continuous_bars, bottom_story_cover=options.bottom_cover,
+                      check_top_level=options.check_top_level, check_foundation_level=options.check_foundation_level)
+    if given is tables:
+        return out
+    return tuple(plain_names(t) for t in out)
 
 
 def design_members(analysis, options: DesignOptions, progress=None) -> MemberDesign:

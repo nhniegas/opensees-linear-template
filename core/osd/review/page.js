@@ -77,12 +77,19 @@
   const lines = [];                                                         // the lines an elevation can be cut on
   for (const [axis, name] of [["x", "Grid "], ["y", "Grid "]]) for (const g in d.grids[axis] || {}) lines.push([axis === "x" ? 0 : 1, d.grids[axis][g], name + g]);
   if (!lines.length) for (const c of [0, 1]) for (const v of [...new Set(items.filter(t => t.kind === "column").map(t => Math.round(t.i[c] / 100) * 100))].sort((a, b) => a - b)) lines.push([c, v, `${"XY"[c]} = ${num(v / 1e3, 1)} m`]);
-  const onLine = (t, l) => t.kind !== "slab" && Math.abs(t.i[l[0]] - l[1]) < 600 && Math.abs(t.j[l[0]] - l[1]) < 600;
+  const onLine = (t, l) => t.kind !== "slab" && (t.path || [t.i, t.j]).every(p => Math.abs(p[l[0]] - l[1]) < 600);
+  const at = (t, x) => {                                                    // the point at a distance along a member, and its local axes there
+    if (!t.path) return [t.i.map((v, c) => v + x * t.R[0][c]), t.R];
+    let n = 0; while (n < t.ps.length - 2 && t.ps[n + 1] < x) n++;
+    const s = (x - t.ps[n]) / (t.ps[n + 1] - t.ps[n]), between = (a, b) => a.map((v, c) => v + s * (b[c] - v));
+    return [between(t.path[n], t.path[n + 1]), t.pR[n].map((a, r) => between(a, t.pR[n + 1][r]))];
+  };
+  const middle = t => m3(t.path ? at(t, t.L / 2)[0] : t.i.map((v, c) => (v + t.j[c]) / 2));
   const near = new Set();
   function neighbours(k) {
     near.clear(); near.add(k);
     const t = items[k], close = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 400;
-    const beside = (p, q) => { const L = q.L || 1, u = [0, 1, 2].map(c => (q.j[c] - q.i[c]) / L), s = Math.max(0, Math.min(L, [0, 1, 2].reduce((a, c) => a + (p[c] - q.i[c]) * u[c], 0))); return close(p, [0, 1, 2].map(c => q.i[c] + s * u[c])); };
+    const beside = (p, q) => { if (q.path) return q.path.some(r => close(p, r)); const L = q.L || 1, u = [0, 1, 2].map(c => (q.j[c] - q.i[c]) / L), s = Math.max(0, Math.min(L, [0, 1, 2].reduce((a, c) => a + (p[c] - q.i[c]) * u[c], 0))); return close(p, [0, 1, 2].map(c => q.i[c] + s * u[c])); };
     items.forEach((q, n) => { if (q.kind !== "slab" && (beside(t.i, q) || beside(t.j, q) || beside(q.i, t) || beside(q.j, t))) near.add(n); });
   }
   function visible(k) {
@@ -260,7 +267,7 @@ void main() { vC = aC; gl_Position = item(aK).a > 0.0 ? uM * vec4(aP, 1.0) : vec
 
   // ---- the result drawn on the members ----
   let made = { labels: [], top: 0, unit: "", scale: 1, note: "" };
-  const along = (t, x) => { const p = m3(t.i); return p.map((v, c) => v + x / 1e3 * t.R[0][c]); };
+  const along = (t, x) => m3(at(t, x)[0]);
   function result() {
     made = { labels: [], top: 0, unit: "", scale: 1, note: "" };
     const list = [], tris = [];
@@ -292,23 +299,23 @@ void main() { vC = aC; gl_Position = item(aK).a > 0.0 ? uM * vec4(aP, 1.0) : vec
       else for (const k of inFrame) { const v = Calc.forces(d, k, S.show, S.load); got.push([k, v]); if (visible(k)) for (let i = 0; i < v.hi.length; i++) made.top = Math.max(made.top, Math.abs(v.hi[i]), Math.abs(v.lo[i])); }
       const spans = inFrame.map(k => items[k].L).sort((a, b) => a - b), full = 0.3 * (spans[spans.length >> 1] || 1) / 1e3 / (made.top || 1) * 10 ** (S.scale / 2);
       made.unit = "PV".includes(S.show[0]) ? "kN" : "kN-m";
-      const flat = S.view === "plan", turn = t => { const u = t.R[0], s = Math.abs(u[0]) > Math.abs(u[1]) ? Math.sign(u[0]) : Math.sign(u[1]); return [-s * u[1], s * u[0], 0]; };
+      const flat = S.view === "plan", turn = (t, R) => { const u = R[0], w = t.path ? [t.j[0] - t.i[0], t.j[1] - t.i[1]] : u, s = Math.abs(w[0]) > Math.abs(w[1]) ? Math.sign(w[0]) : Math.sign(w[1]); return [-s * u[1], s * u[0], 0]; };
       if (flat && !made.note) made.note = `Largest ${num(made.top / unit, 1)} ${made.unit}, laid flat beside each beam` + (S.show === "M3" ? ", positive below or to the right." : ".");
       for (const [k, v] of got) {
         const t = items[k], [start, n] = t.at;
         if (flat && t.kind === "column") continue;                          // in plan a column is a point
-        const side = flat ? turn(t).map(q => S.show === "M3" ? -q : q) : S.show === "M3" ? t.R[1].map(q => -q) : S.show === "M2" ? t.R[2].map(q => -q) : S.show === "V3" ? t.R[2] : t.R[1];
+        const sideOf = R => flat ? turn(t, R).map(q => S.show === "M3" ? -q : q) : S.show === "M3" ? R[1].map(q => -q) : S.show === "M2" ? R[2].map(q => -q) : S.show === "V3" ? R[2] : R[1], straight = sideOf(t.R);
         let big = 0, where = null;
         for (const y of v.hi === v.lo ? [v.hi] : [v.hi, v.lo]) {
           const base = [], tip = [];
-          for (let i = 0; i < n; i++) { base.push(along(t, d.x[start + i])); tip.push(base[i].map((q, c) => q + full * y[i] * side[c])); if (Math.abs(y[i]) > Math.abs(big)) { big = y[i]; where = tip[i]; } }
+          for (let i = 0; i < n; i++) { const side = t.path ? sideOf(at(t, d.x[start + i])[1]) : straight; base.push(along(t, d.x[start + i])); tip.push(base[i].map((q, c) => q + full * y[i] * side[c])); if (Math.abs(y[i]) > Math.abs(big)) { big = y[i]; where = tip[i]; } }
           for (let i = 0; i < n - 1; i++) {
             const a = y[i], b = y[i + 1], put = (p, positive) => { for (const q of p) tris.push([q, positive, k]); };
             if (a * b < 0) { const z = base[i].map((q, c) => q + (base[i + 1][c] - q) * a / (a - b)); put([base[i], z, tip[i]], a > 0); put([z, base[i + 1], tip[i + 1]], b > 0); }
             else if (a || b) put([base[i], base[i + 1], tip[i], base[i + 1], tip[i + 1], tip[i]], a + b > 0);
             list.push([tip[i], tip[i + 1], ZERO, ZERO, [...rgb(a + b > 0 ? "#1757ac" : "#a82022"), 255], k, 1.4]);
           }
-          list.push([base[0], base[n - 1], ZERO, ZERO, [90, 90, 90, 255], k, 1.2]);
+          for (let i = 0; i < n - 1; i += t.path ? 1 : n) list.push([base[i], base[t.path ? i + 1 : n - 1], ZERO, ZERO, [90, 90, 90, 255], k, 1.2]);
         }
         if (where) made.labels.push([k, big / unit, where, ZERO]);
       }
@@ -382,12 +389,12 @@ void main() { vC = aC; gl_Position = item(aK).a > 0.0 ? uM * vec4(aP, 1.0) : vec
       if (S.labels === "value") for (const [k, v, p, m] of made.labels) { if (visible(k)) put.push([Math.abs(v), S.show === "shape" ? num(v, 1) : num(v, 0), p.map((q, i) => q + move * m[i])]); }
       else for (let k = 0; k < N; k++) if (visible(k) && !(k === S.sel && S.labels === "name") && (items[k].kind !== "slab" || S.view === "plan")) {
         const t = items[k], r = valueOf(k), s = S.labels === "name" ? t.name : S.labels === "size" ? t.size : r == null ? "" : num(r, 2);
-        if (s) put.push([k === S.sel ? 1e9 : r ?? 0, s, m3(t.i).map((q, i) => (q + m3(t.j)[i]) / 2)]);
+        if (s) put.push([k === S.sel ? 1e9 : r ?? 0, s, middle(t)]);
       }
       put.sort((a, b) => b[0] - a[0]);
       for (const [, s, at] of put) { const p = project(at); if (p && p[0] > 0 && p[0] < W && p[1] > 0 && p[1] < H && free(s, ...p)) text(s, ...p); }
     }
-    if (S.sel >= 0 && visible(S.sel)) { const t = items[S.sel], p = project(m3(t.i).map((q, i) => (q + m3(t.j)[i]) / 2)); if (p) text(t.name, p[0], p[1] - 14, "#b1430c", true); }
+    if (S.sel >= 0 && visible(S.sel)) { const t = items[S.sel], p = project(middle(t)); if (p) text(t.name, p[0], p[1] - 14, "#b1430c", true); }
   }
   function pick(x, y) {
     if (!G || !M) return -1;
@@ -628,11 +635,11 @@ void main() { vC = aC; gl_Position = item(aK).a > 0.0 ? uM * vec4(aP, 1.0) : vec
   }
 
   function model(k) {
-    const t = items[k], at = p => `${num(p[0] / 1e3, 3)}, ${num(p[1] / 1e3, 3)}, ${num(p[2] / 1e3, 3)} m`, mods = Object.entries(t.mods || {}).map(([a, v]) => `${a} ${v}`).join(", ");
+    const t = items[k], where = p => `${num(p[0] / 1e3, 3)}, ${num(p[1] / 1e3, 3)}, ${num(p[2] / 1e3, 3)} m`, mods = Object.entries(t.mods || {}).map(([a, v]) => `${a} ${v}`).join(", ");
     const NAMES = { J: "torsion", I22: "I22", I33: "I33" };
     const link = n => byName.has(n) ? `<button class="link" data-go="${byName.get(n)}">${esc(n)}</button>` : esc(n);
     let rows = t.kind === "slab" ? [["Thickness", t.sec], ["Concrete", `${t.mat}, f'c ${num(t.fc, 1)} MPa`], ["Area", `${num(t.area, 2)} m²`], ["Load goes", t.one_way ? "one way" : "two ways, by 45 degree lines"], ["Level", `${num(t.i[2] / 1e3, 2)} m`]]
-      : [["Section", t.kind === "wall" ? `${t.size} mm` : `${t.sec}, ${t.size} mm`], ["Concrete", `${t.mat}, f'c ${num(t.fc, 1)} MPa, E ${num(t.E, 0)} MPa`], ["Steel", t.fy ? `fy ${num(t.fy, 0)} MPa, ties ${num(t.fys, 0)} MPa` : ""], ["Pier", t.pier || ""], ["From", at(t.i)], ["To", at(t.j)], ["Length", t.kind === "wall" ? "" : `${num(t.L / 1e3, 3)} m`], ["Height", t.kind === "wall" ? `${num(t.L / 1e3, 3)} m` : ""],
+      : [["Section", t.kind === "wall" ? `${t.size} mm` : `${t.sec}, ${t.size} mm`], ["Concrete", `${t.mat}, f'c ${num(t.fc, 1)} MPa, E ${num(t.E, 0)} MPa`], ["Steel", t.fy ? `fy ${num(t.fy, 0)} MPa, ties ${num(t.fys, 0)} MPa` : ""], ["Pier", t.pier || ""], ["From", where(t.i)], ["To", where(t.j)], ["Length", t.kind === "wall" ? "" : `${num(t.L / 1e3, 3)} m`], ["Curved", t.path ? `in ${t.curved}, ${t.path.length - 1} straight pieces${t.curved === "plan" ? "; designed for its full torsion" : ""}` : ""], ["Height", t.kind === "wall" ? `${num(t.L / 1e3, 3)} m` : ""],
         ["Stiffness used", mods ? mods + " of the gross section" : "gross section"], ["Released at the start", t.rel ? t.rel[0] || "nothing" : ""], ["Released at the end", t.rel ? t.rel[1] || "nothing" : ""], ["Rigid end zones", t.rz != null ? `${t.rz} of the joint` : ""], ["Turned", t.angle ? `${t.angle} degrees` : ""], ["Live load reduction", t.kind === "wall" ? "" : d.llr[t.name] ? `reducible live load times ${d.llr[t.name]} in the design` : "none"], ["Warning", t.loose ? "not joined to the members it crosses" : ""]];
     let out = `<h3>Model</h3>${pairs(rows)}`;
     if (t.loads) out += `<h3>Loads on the slab, without its own weight</h3><table><tr><th>Load</th><th>Kind</th><th class="n">kPa</th></tr>${t.loads.map(l => `<tr><td>${esc(l[0])}</td><td>${esc(l[1])}</td><td class="n">${num(l[2], 2)}</td></tr>`).join("")}</table>`;

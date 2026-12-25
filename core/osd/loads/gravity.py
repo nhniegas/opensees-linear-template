@@ -140,10 +140,19 @@ class PatternLoads:
         return self._to_stories(np.maximum(out, 0.0)) / G
 
     def _to_stories(self, load: np.ndarray) -> np.ndarray:
-        """Wall joints between two stories give their mass to the joints above and below."""
+        """Wall joints between two stories give their mass to the joints above and below, the joints of an
+        arch to its two ends."""
         out = load.copy()
         z = np.array(self.mesh.xyz)[:, 2]
         b = self.mesh.building
+        for f in b.frames.values():
+            if f.curved == "elevation":
+                own = [self.mesh.elements[k] for k in self.mesh.pieces[f.name]]
+                for e in own[1:]:
+                    share = e.start / f.length
+                    out[own[0].ni] += (1 - share) * load[e.ni]
+                    out[own[-1].nj] += share * load[e.ni]
+                    out[e.ni] = 0.0
         levels = np.array([b.base, *[s.elevation for s in b.stories]])
         done = set()
         for grid in self.mesh.wall_grid.values():

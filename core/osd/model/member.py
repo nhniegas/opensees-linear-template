@@ -97,6 +97,7 @@ class Element:
     rel_j: str = ""
     start: float = 0.0                # distance of node I from joint I of the frame
     stations: np.ndarray | None = None  # from node I
+    tangent: tuple | None = None      # of a curved beam: its direction at both nodes (global), and its angle
 
     @property
     def flex(self) -> float:
@@ -189,6 +190,20 @@ class Element:
             out[n, 0], out[n, 1], out[n, 2], out[n, 3] = -ends[0], -ends[1], -ends[2], -ends[3]
             out[n, 4] = ends[4] + x * ends[2]
             out[n, 5] = -ends[5] + x * ends[1]
+        turn = self.to_tangent()
+        return out if turn is None else np.einsum("sij,sjk->sik", turn, out)
+
+    def to_tangent(self) -> np.ndarray | None:
+        """(stations, 6, 6): forces along the tangent of a curved beam from those along its straight piece.
+        Without it the end moment of a piece of 5 degrees is off by 4 % of the torsion."""
+        if self.tangent is None:
+            return None
+        t0, t1, angle = self.tangent
+        out = np.zeros((len(self.stations), 6, 6))
+        flip = np.diag([1.0, -1.0, 1.0])                   # M2 is taken with the other sign than T and M3
+        for n, x in enumerate(self.stations):
+            Q = axes(np.zeros(3), t0 + (t1 - t0) * x / self.L, angle) @ self.R.T
+            out[n, :3, :3], out[n, 3:, 3:] = Q, flip @ Q @ flip
         return out
 
     def loaded(self, loads) -> np.ndarray:
@@ -209,4 +224,5 @@ class Element:
             s = x - self.ri
             out[n] = (-f0[0] - force[0], -f0[1] - force[1], -f0[2] - force[2], -f0[3],
                       f0[4] + s * f0[2] + first[2], -f0[5] + s * f0[1] + first[1])
-        return out
+        turn = self.to_tangent()
+        return out if turn is None else np.einsum("sij,sj->si", turn, out)

@@ -73,6 +73,32 @@ Exit code 0: everything passes. 1: finished, and something does not pass. 2: sto
 An update never touches `job/` or `output/`. It lists the results that change, and refuses when template files were
 edited in the job.
 
+## Curved beams
+
+```python
+# curved in plan: through a point, or by its radius and the side it bulges to (seen from start to end)
+b.curved_beam("2GX-3", ("B", "2"), ("C", "2"), "2F", "G_500X700_C04_G60", through=(9000, 8500), joints=[0.5])
+b.curved_beam("2BX-9", ("A", "1"), (-1500, -1500), "2F", "B_300X500_C04_G60", radius=1500, side="right")
+# an arch: the height of its crown over the story
+b.curved_beam("RDBX-9", ("A", "1"), ("B", "1"), "RD", "B_300X500_C04_G60", rise=1500)
+b.beam("2BY-1", (9000, "2"), b.on_curve("2GX-3", 0.5), "2F", "B_300X500_C04_G60")      # lands on a joint of the curve
+b.slab("S3", [(9000, 6000), *b.along("2GX-3")], "2F", 125, "C04")                      # a slab that follows it
+```
+
+A curved beam is one member, analysed as straight pieces of 5 degrees or less and designed, resized, drawn and marked as one.
+Against closed forms: moments and torsion within 0.3 % of the largest moment, deflection within 0.3 %. `benchmarks/curve1`
+has one of each kind.
+
+- **Torsion** of a beam curved in plan is needed for equilibrium. It is designed for all of it (NSCP 422.7.3.1; ACI 22.7.3.1),
+  and its torsion stiffness is kept: 0.35 of the gross J, the factor of its bending stiffness. NSCP gives no value for J:
+  confirm it for the job, or give `mods`.
+- **Deflection** is that of the analysis, which has the twist, with the effective inertia of the designed section (NSCP 424.2.3).
+  The softening of the torsion stiffness by cracking is taken the same as that in bending.
+- **Arches.** Above 0.10 f'c Ag of compression, or with tension that counts, the design says FAILED: a beam design does not cover it.
+- A column, wall or support between the two ends is refused: make it two beams there.
+- A slab with a curved edge is designed on its bounding rectangle, and flagged.
+- Dimensions of the curve (radius, centre) are not put on the plans.
+
 ## Going through a model: `osd review`
 
 `osd review --open` makes `output/review/review.html`. It is one file that needs no internet and no Python: double-click it, or
@@ -99,6 +125,7 @@ each measured against the largest force of that member and case.
 |---|---|---|
 | `t34`: 4 levels, frame, 149 members | 0.1 % | 99.97 % |
 | `wall1`: 4 levels, frame and shear walls, 84 members | 1.4 % | 74 % |
+| `curve1`: 2 levels, curved girder, curved cantilever and arch, 30 members | 0.4 % | see below |
 | a full-size frame of 2,602 members (not in this repository) | 0.7 % | 92 % (95 % of the forces over a quarter of the largest, away from its basement wall) |
 | a full-size frame of 2,728 members (not in this repository) | 0.2 % | 91 % (97 %) |
 | a full-size frame of 2,521 members (not in this repository) | 0.1 % | 92 % without wind (earthquake 98 %, gravity 83 %) |
@@ -118,7 +145,10 @@ What differs, and why:
 - **Slab edges with no beam.** ETABS gives such an edge its share of the load and sends it to the joints at its ends, past
   the beams; here the beams around the slab take it. `osd check` gives the area; `b.bare_edges_carry = True` does as ETABS.
 - **Slabs over each other.** ETABS keeps one and drops the weight and the loads of the other; here both act, and `osd check` warns.
-- **Curved beams** are not modelled. In ETABS they join other beams at their two ends only.
+- **Curved beams** go to ETABS as straight pieces (`name-1`, `name-2`, ...). On `curve1` the gravity forces of the three curved
+  beams agree within 2 %, except where a slab follows the curve: ETABS shares a slab with a many-sided edge in another way
+  (12 % in the shear of the curved girder under live load, 53 % at the end of the small beam that lands on it). The wind there
+  is 2.6 % apart for the reason below. A curved beam drawn as one in ETABS joins other beams at its two ends only.
 - **Round columns.** ETABS's torsion constant is 2.6 % low.
 - **Period cap.** ETABS with typed Ca and Cv caps T at 1.4 TA in some models and 1.3 TA in others. Here NSCP 208.5.2.2
   applies: 1.3 TA in Zone 4.

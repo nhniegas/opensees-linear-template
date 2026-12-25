@@ -6,7 +6,7 @@ import textwrap
 
 import numpy as np
 
-from osd.model.member import axes
+from osd.model.curve import tangents
 from osd.viz import geometry, results, style
 from osd.viz.scene import band
 
@@ -133,7 +133,7 @@ def _floor(b, story):
     columns = [f for f in b.frames.values() if f.story == story and f.kind == "column"]
     if not beams and not columns:
         raise ValueError(f"No members at {story!r}. Stories: {', '.join(s.name for s in b.stories)}")
-    points = np.array([p[:2] for f in beams + columns for p in (f.i, f.j)] +
+    points = np.array([p[:2] for f in beams + columns for p in f.points] +
                       [p for w in b.walls.values() if w.story == story for p in (w.a, w.b)])
     pad = max(900.0, 0.06 * np.ptp(points, axis=0).max())
     return beams, columns, points.min(axis=0) - pad, points.max(axis=0) + pad
@@ -166,9 +166,10 @@ def ratio_plan(b, ratios: dict, story: str, path):
         used.add(band(r))
         _polygon(ax, geometry.plan_ring(b, f), _colour(r), 2)
         if r and np.isfinite(r.value):
-            d, angle = _upright(np.subtract(f.j, f.i)[:2])
+            middle, way = f.at(f.length / 2)
+            d, angle = _upright(way[:2])
             half = b.sections[f.section].width / 2 * fig.inch * 72 + 6
-            labels.add(r.value, _value(r), np.add(f.i, f.j)[:2] / 2, angle, (-d[1] * half, d[0] * half),
+            labels.add(r.value, _value(r), np.array(middle[:2]), angle, (-d[1] * half, d[0] * half),
                        weight="bold" if r.failed else "normal")
     left_out = labels.place()
     entries = [(label, colour, "area") for k, (_, colour, label) in enumerate(style.BANDS) if k in used]
@@ -206,24 +207,33 @@ def _by_frame(analysis, high, low, column):
     return out
 
 
-def _diagram(ax, labels, base, along, normal, x, high, low, scale, unit, top) -> None:
-    """One diagram on a line of the page; ``normal`` is the side of positive values. Of an
-    envelope the largest positive and the largest negative values are written."""
-    line = base + x[:, None] * along
+def _along(f, flat, sides):
+    """``place`` of ``_diagram`` for a member whose joints lie at ``flat`` on the page, with a side at each."""
+    at = np.array([s for *_, s, _ in f.pieces] + [f.length])
+    points, sides = np.array(flat, float), np.array(sides, float)
+
+    def place(x):
+        return tuple(np.column_stack([np.interp(x, at, v[:, c]) for c in (0, 1)]) for v in (points, sides))
+    return place
+
+
+def _diagram(ax, labels, place, x, high, low, scale, unit, top) -> None:
+    """One diagram on a line of the page. ``place(x)``: the points of the line and the side of positive
+    values there. Of an envelope the largest positive and the largest negative values are written."""
+    line, sides = place(x)
     if max(np.abs(high).max(), np.abs(low).max()) < 0.003 * top:
         return
     both = not np.allclose(high, low)
-    _, angle = _upright(along)
     for v in (high, low) if both else (high,):
         for sign, colour in ((1, style.POSITIVE), (-1, style.NEGATIVE)):
             xs, vs = _with_zeros(x, v)
             part = np.where(sign * vs > 0, vs, 0.0)
             if not part.any():
                 continue
-            foot = base + xs[:, None] * along
-            tip = foot + scale * part[:, None] * normal
+            foot, side = place(xs)
+            tip = foot + scale * part[:, None] * side
             _polygon(ax, np.concatenate([foot, tip[::-1]]), colour, 3, alpha=0.55)
-        tip = line + scale * v[:, None] * normal
+        tip = line + scale * v[:, None] * sides
         ax.plot(*np.concatenate([line[:1], tip, line[-1:]]).T, color="#555555", lw=0.6, zorder=4)
     for v, at in ((high, int(np.argmax(high))), (low, int(np.argmin(low)))):
         value = v[at]
@@ -232,8 +242,10 @@ def _diagram(ax, labels, base, along, normal, x, high, low, scale, unit, top) ->
         inward = 11 * (float(x[at] < x[0] + 1) - float(x[at] > x[-1] - 1))
         if np.ptp(v) < 0.02 * abs(value):                        # about constant: in the middle
             at, inward = len(v) // 2, 0
-        labels.add(abs(value), f"{value / unit:,.0f}", line[at] + scale * v[at] * normal, angle,
-                   tuple(normal * np.sign(value) * 6), tuple(along * inward))
+        a, c = place(np.clip([x[at] - 1.0, x[at] + 1.0], x[0], x[-1]))[0]
+        along = (c - a) / np.linalg.norm(c - a)
+        labels.add(abs(value), f"{value / unit:,.0f}", line[at] + scale * v[at] * sides[at], _upright(along)[1],
+                   tuple(sides[at] * np.sign(value) * 6), tuple(along * inward))
 
 
 def _with_zeros(x, v):
@@ -276,13 +288,15 @@ def force_plan(analysis, load, force: str, story: str, path, step=None, envelope
         _polygon(ax, ring, "#8c8c8c", 2)
         labels.block(ring)
     for f in beams:
-        a, d = np.array(f.i[:2]), np.subtract(f.j, f.i)[:2] / f.length
-        page, _ = _upright(d)
-        side = np.array([page[1], -page[0]]) if force[0] == "M" else np.array([-page[1], page[0]])
-        ax.plot(*np.array([f.i[:2], f.j[:2]]).T, color=style.FRAME, lw=1.2, zorder=1)
+        chord = np.subtract(f.j, f.i)[:2]
+        turn = 1.0 if np.dot(_upright(chord)[0], chord) > 0 else -1.0
+        turn = -turn if force[0] == "M" else turn
+        sides = [turn * np.array([-t[1], t[0]]) / np.linalg.norm(t[:2]) for t in tangents(f.points)]
+        flat = [p[:2] for p in f.points]
+        ax.plot(*np.array(flat).T, color=style.FRAME, lw=1.2, zorder=1)
         x, h, lo = data[f.name]
         if len(x) > 1:
-            _diagram(ax, labels, a, d, side, x, h, lo, scale, unit, top)
+            _diagram(ax, labels, _along(f, flat, sides), x, h, lo, scale, unit, top)
     left_out = labels.place()
     _legend(fig)
     _note(fig, left_out)
@@ -306,7 +320,7 @@ def on_line(b, grid: str | None = None, line=None):
 
     def there(*points):
         return all(abs((np.array(p[:2]) - a) @ n) <= NEAR for p in points)
-    return a, d, [f for f in b.frames.values() if there(f.i, f.j)], [w for w in b.walls.values() if there(w.a, w.b)]
+    return a, d, [f for f in b.frames.values() if there(*f.points)], [w for w in b.walls.values() if there(w.a, w.b)]
 
 
 def grid_lines(b, minimum: int = 4) -> list[str]:
@@ -328,27 +342,26 @@ def force_elevation(analysis, load, force: str, path, grid: str | None = None, l
         return np.array([(np.array(p[:2]) - a) @ d, p[2]])
     drawn, skipped = [], 0
     for f in frames:
-        R = axes(f.i, f.j, f.angle)
-        e2, e3 = np.array([R[1, :2] @ d, R[1, 2]]), np.array([R[2, :2] @ d, R[2, 2]])
-        in_2 = abs(np.linalg.norm(e2) - 1) < 0.02                # local 2 lies in the plane of the page
+        turns = np.array(geometry.turned(f))
+        e2, e3 = (np.column_stack([turns[:, k, :2] @ d, turns[:, k, 2]]) for k in (1, 2))    # at each joint
+        in_2 = abs(np.linalg.norm(e2[0]) - 1) < 0.02                # local 2 lies in the plane of the page
         if force in ("M", "V"):
-            if not in_2 and abs(np.linalg.norm(e3) - 1) >= 0.02:
+            if not in_2 and abs(np.linalg.norm(e3[0]) - 1) >= 0.02:
                 skipped += 1                                     # a column turned off the plane
                 continue
             pick = (("M3", -e2) if in_2 else ("M2", -e3)) if force == "M" else (("V2", e2) if in_2 else ("V3", e3))
         else:
             side = {"M3": -e2, "M2": -e3, "V3": e3}.get(force, e2)
-            if np.linalg.norm(side) < 0.5:
-                t = (flat(f.j) - flat(f.i)) / f.length
-                side = np.array([-t[1], t[0]])
-            pick = force, side / np.linalg.norm(side)
+            if np.linalg.norm(side[0]) < 0.5:
+                side = np.array([[-t[2], t[:2] @ d] for t in tangents(f.points)])
+            pick = force, side / np.linalg.norm(side, axis=1)[:, None]
         drawn.append((f, *pick))
     columns = {name: results.FORCES[name] for _, name, _ in drawn}
     data = {name: _by_frame(analysis, up, down, c[0]) for name, c in columns.items()}
     unit, unit_name = (1e6, "kN-m") if force[0] in "MT" else (1e3, "kN")
     top = max((max(np.abs(v).max() for v in data[name][f.name][1:]) for f, name, _ in drawn
                if len(data[name][f.name][0])), default=0.0)
-    points = np.array([flat(p) for f in frames for p in (f.i, f.j)] + [flat((*p, z)) for w in walls for p in (w.a, w.b)
+    points = np.array([flat(p) for f in frames for p in f.points] + [flat((*p, z)) for w in walls for p in (w.a, w.b)
                                                                       for z in (w.z0, w.z1)])
     pad = np.array([max(700.0, 0.03 * np.ptp(points[:, 0])), 500.0])
     low, high = points.min(axis=0) - pad, points.max(axis=0) + pad
@@ -377,11 +390,11 @@ def force_elevation(analysis, load, force: str, path, grid: str | None = None, l
     scale = REACH / fig.inch / top if top else 0.0
     labels = Labels(ax)
     for f in frames:
-        ax.plot(*np.array([flat(f.i), flat(f.j)]).T, color=style.FRAME, lw=1.4, zorder=1)
+        ax.plot(*np.array([flat(p) for p in f.points]).T, color=style.FRAME, lw=1.4, zorder=1)
     for f, name, side in drawn:
         x, h, lo = data[name][f.name]
         if len(x) > 1:
-            _diagram(ax, labels, flat(f.i), (flat(f.j) - flat(f.i)) / f.length, side, x, h, lo, scale, unit, top)
+            _diagram(ax, labels, _along(f, [flat(p) for p in f.points], side), x, h, lo, scale, unit, top)
     left_out = labels.place()
     _legend(fig)
     _note(fig, left_out, f"{skipped} columns turned off this plane are not drawn. " if skipped else "")

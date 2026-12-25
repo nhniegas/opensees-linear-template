@@ -23,6 +23,25 @@ def _ok(result, what: str):
     return result
 
 
+def objects(b: Building) -> list[tuple]:
+    """The frame objects of ETABS: (name, member, from, to, start distance, length, first, last). A curved
+    member is one object for each of its straight pieces: ``name-1``, ``name-2``, ..."""
+    out = []
+    for f in b.frames.values():
+        for k, (p, q, start, long) in enumerate(f.pieces, 1):
+            out.append((f"{f.name}-{k}" if f.path else f.name, f, p, q, start, long, k == 1, k == len(f.pieces)))
+    return out
+
+
+def turned(p, q) -> bool:
+    """Whether ETABS runs a frame object from ``q`` to ``p``: it starts at the lower end, then at that of the
+    smaller X, then of the smaller Y. ``_frames`` checks it on every object."""
+    for c in (2, 0, 1):
+        if abs(p[c] - q[c]) > 0.01:
+            return p[c] > q[c]
+    return False
+
+
 def write_model(model, b: Building, settings: Settings, path) -> dict[str, str]:
     """Build ``b`` in the ETABS ``model`` and save it at ``path``. Returns warnings by topic."""
     from etabs_api.workflows import model_setup as ms
@@ -54,9 +73,9 @@ def write_model(model, b: Building, settings: Settings, path) -> dict[str, str]:
         there = {str(v) for v in ms.as_list(model.Diaphragm.GetNameList(0, [])[1])}
         if name not in there:                     # a blank model already has a rigid D1
             _ok(model.Diaphragm.SetDiaphragm(name, False), f"diaphragm {name}")
-    _frames(model, b)
-    _rigid_factors(model, b, ms)
-    mesh = build_mesh(b)
+    frames, mesh = objects(b), build_mesh(b)
+    _frames(model, frames, mesh.offsets)
+    _rigid_factors(model, frames, ms)
     _areas(model, b, mesh, ms, log)
     for n, dofs in mesh.supports.items():
         point = _ok(model.PointObj.AddCartesian(*mesh.xyz[n], "", "", "Global"), "a support")[0]
@@ -65,8 +84,16 @@ def write_model(model, b: Building, settings: Settings, path) -> dict[str, str]:
     for load in b.line_loads:
         end = b.frames[load.frame].length if load.b is None else load.b
         way = {"down": 10, "X": 4, "Y": 5, "2": 2, "3": 3}[load.direction]
-        _ok(model.FrameObj.SetLoadDistributed(load.frame, load.pattern, 1, way, load.a, end, load.wa, load.wb,
-                                              "Local" if way < 4 else "Global", False, False), f"load on {load.frame}")
+        for name, f, p, q, start, long, *_ in frames:
+            lo, hi = max(load.a, start), min(end, start + long)
+            if f.name != load.frame or hi - lo < 1e-3:
+                continue
+            w = [load.wa + (load.wb - load.wa) * (x - load.a) / (end - load.a) for x in (lo, hi)]
+            at = (lo - start, hi - start)
+            if turned(p, q):
+                at, w = (long - at[1], long - at[0]), [(-1 if way == 3 else 1) * v for v in w[::-1]]
+            _ok(model.FrameObj.SetLoadDistributed(name, load.pattern, 1, way, *at, *w,
+                                                  "Local" if way < 4 else "Global", False, False), f"load on {name}")
     for load in b.point_loads:
         point = _ok(model.PointObj.AddCartesian(*load.point, "", "", "Global"), "a point load")[0]
         _ok(model.PointObj.SetLoadForce(point, load.pattern, list(load.force), False, "Global"), "a point load")
@@ -84,6 +111,13 @@ def write_model(model, b: Building, settings: Settings, path) -> dict[str, str]:
 
 
 def _patterns(model, b, settings, ms, log) -> None:
+    # the Dead and Live of a blank model go out of the way first: ETABS takes LIVE and Live for one name
+    spare = {}
+    for name in ("Dead", "Live"):
+        if name in {str(v) for v in ms.as_list(model.LoadPatterns.GetNameList()[1])}:
+            spare[name] = f"BLANK MODEL {name}"
+            _ok(model.LoadCases.ChangeName(name, spare[name]), f"the load case {name} of a blank model")
+            _ok(model.LoadPatterns.ChangeName(name, spare[name]), f"the load pattern {name} of a blank model")
     lateral = {}
     for name, (_, _, capped) in (settings.seismic_cases if settings.seismic else {}).items():
         lateral[name] = "Seismic" if capped else "Seismic (Drift)"
@@ -92,28 +126,45 @@ def _patterns(model, b, settings, ms, log) -> None:
     for name, kind, weight in [*((p.name, p.kind, p.self_weight) for p in b.patterns.values()),
                                *((k, v, 0.0) for k, v in lateral.items())]:
         _ok(model.LoadPatterns.Add(name, ms._pattern_type(kind), weight, True), f"load pattern {name}")
-    ms.remove_blank_model_defaults(model)
+    for name in spare.values():
+        model.LoadCases.Delete(name)
+        model.LoadPatterns.Delete(name)
+    left = {str(v) for v in ms.as_list(model.LoadPatterns.GetNameList()[1])} & set(spare.values())
+    if left:
+        raise GenerateError(f"ETABS kept {', '.join(left)} with its self weight")
 
 
-def _frames(model, b) -> None:
+def _frames(model, frames, offsets) -> None:
     api = model.FrameObj
-    for f in b.frames.values():
-        name = _ok(api.AddByCoord(*f.i, *f.j, "", f.section, f.name, "Global"), f.name)[0]
-        if name != f.name:
-            raise GenerateError(f"{f.name} was named {name!r}: two members in one place?")
+    for wanted, f, p, q, start, long, first, last in frames:
+        name = _ok(api.AddByCoord(*p, *q, "", f.section, wanted, "Global"), wanted)[0]
+        if name != wanted:
+            raise GenerateError(f"{wanted} was named {name!r}: two members in one place?")
+        back = turned(p, q)
+        first_point = _ok(api.GetPoints(name, "", ""), f"{name} ends")[0]
+        there = _ok(model.PointObj.GetCoordCartesian(first_point, 0.0, 0.0, 0.0, "Global"), f"{name} ends")[:3]
+        if max(abs(float(a) - c) for a, c in zip(there, q if back else p)) > 1.0:
+            raise GenerateError(f"{name}: ETABS starts it at {there}, not at {q if back else p}")
+        way = -1 if back else 1                                       # its ends change places
         mods = [f.mods.get(k, 1.0) for k in ("A", "V2", "V3", "J", "I22", "I33")] + [1.0, f.mods.get("W", 1.0)]
         _ok(api.SetModifiers(name, mods), f"{name} modifiers")
         if f.angle:
-            _ok(api.SetLocalAxes(name, f.angle), f"{name} local axes")
-        if f.release_i or f.release_j:
-            ends = [[k in r.split() for k in ("P", "V2", "V3", "T", "M2", "M3")] for r in (f.release_i, f.release_j)]
+            _ok(api.SetLocalAxes(name, way * f.angle), f"{name} local axes")
+        released = (f.release_i if first else "", f.release_j if last else "")[::way]
+        if any(released):
+            ends = [[k in r.split() for k in ("P", "V2", "V3", "T", "M2", "M3")] for r in released]
             _ok(api.SetReleases(name, *ends, [0.0] * 6, [0.0] * 6), f"{name} releases")
-        _ok(api.SetEndLengthOffset(name, True, 0.0, 0.0, f.rigid_zone), f"{name} end offsets")
+        if f.path:                       # the face of the column may lie beyond the first piece: ETABS would stop there
+            at_i, at_j = offsets[f.name][0] - start, offsets[f.name][1] - (f.length - start - long)
+            faces = [min(max(v, 0.0), long - 2.0) for v in (at_i, at_j)][::way]
+            _ok(api.SetEndLengthOffset(name, False, *faces, f.rigid_zone), f"{name} end offsets")
+        else:
+            _ok(api.SetEndLengthOffset(name, True, 0.0, 0.0, f.rigid_zone), f"{name} end offsets")
         _ok(api.SetInsertionPoint(name, f.cardinal, False, False, [0.0] * 3, [0.0] * 3), f"{name} insertion point")
         _ok(api.SetOutputStations(name, 1 if f.kind == "beam" else 2, 500.0, 3), f"{name} stations")
 
 
-def _rigid_factors(model, b, ms) -> None:
+def _rigid_factors(model, frames, ms) -> None:
     """The rigid zone factor. SetEndLengthOffset drops it (0) when the offsets are automatic."""
     key = "Frame Assignments - End Length Offsets"
     tables = model.DatabaseTables
@@ -123,14 +174,15 @@ def _rigid_factors(model, b, ms) -> None:
     width = len(fields)
     rows = [values[k:k + width] for k in range(0, len(values), width)]
     name, factor = fields.index("UniqueName"), fields.index("RigidFact")
+    zone = {n: f.rigid_zone for n, f, *_ in frames}
     for row in rows:
-        row[factor] = f"{b.frames[row[name]].rigid_zone:g}"
+        row[factor] = f"{zone[row[name]]:g}"
     _ok(tables.SetTableForEditingArray(key, 0, fields, len(rows), [v for row in rows for v in row]), "rigid zones")
     applied = tables.ApplyEditedTables(True, 0, 0, 0, 0, "")
     if int(applied[0]) or int(applied[1]):
         raise GenerateError(f"rigid zone factors: {applied[4]}")
-    check = model.FrameObj.GetEndLengthOffset(next(iter(b.frames)), False, 0.0, 0.0, 0.0)
-    if abs(float(check[3]) - next(iter(b.frames.values())).rigid_zone) > 1e-6:
+    check = model.FrameObj.GetEndLengthOffset(next(iter(zone)), False, 0.0, 0.0, 0.0)
+    if abs(float(check[3]) - next(iter(zone.values()))) > 1e-6:
         raise GenerateError(f"ETABS did not keep the rigid zone factor: {check}")
 
 

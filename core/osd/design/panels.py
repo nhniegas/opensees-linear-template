@@ -74,10 +74,10 @@ def slab_model(b) -> tuple[list, list, list[str]]:
         notes.append(f"{holes} openings are not taken off the panels: detail the slab around them")
     supports = []
     for f in b.frames.values():
-        if f.kind == "beam" and abs(f.i[2] - f.j[2]) < 1.0:
+        if f.kind == "beam" and f.level:
             q = b.sections[f.section]
-            supports.append(Support(f.name, f.story, f.i[2], f.i[:2], f.j[:2], q.width, q.depth, "beam",
-                                    b.materials[q.material].fc))
+            supports += [Support(f.name, f.story, f.i[2], a[:2], c[:2], q.width, q.depth, "beam",
+                                 b.materials[q.material].fc) for a, c, *_ in f.pieces]
     for w in b.walls.values():
         supports.append(Support(w.name, w.story, w.z1, tuple(w.a), tuple(w.b), w.thickness, w.z1 - w.z0, "wall",
                                 b.materials[w.material].fc))

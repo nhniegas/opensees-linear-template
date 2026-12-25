@@ -12,6 +12,9 @@ MARGIN = 40.0            # mm on paper from the plan to the far side of the grid
 TITLE = 45.0             # mm on paper under the plan for its title
 
 
+PIECE = "~"          # between the name of a curved beam and the number of its piece
+
+
 def _joint(p) -> str:
     return ",".join(str(round(c)) for c in p)
 
@@ -51,6 +54,12 @@ def floor_plans(b, stories: list[str] | None = None) -> list:
         for f in b.frames.values():
             if f.kind == "beam" and f.story == story.name:
                 s, i, j = b.sections[f.section], _joint(f.i), _joint(f.j)
+                if f.curved == "plan":              # sdt draws straight beams: one for each piece, see _curves
+                    ends = [_joint(p) for p in f.points]
+                    floor.beams += [PlanBeam(f"{f.name}{PIECE}{k}", *p[:2], *q[:2], 0.0 if s.circular else s.width, ends[k],
+                                             ends[k + 1], girder=i in supports or j in supports)
+                                    for k, (p, q, *_) in enumerate(f.pieces)]
+                    continue
                 floor.beams.append(PlanBeam(f.name, *f.i[:2], *f.j[:2], 0.0 if s.circular else s.width, i, j,
                                             girder=i in supports or j in supports))
         floor.walls = [PlanWall(w.name, *w.a, *w.b, w.thickness) for w in b.walls.values() if w.story == story.name]
@@ -104,6 +113,7 @@ def write_plan(b, floor, grids, box, path: Path, scale: float, dimensions: bool 
     doc = ezdxf.readfile(path)
     msp = doc.modelspace()
     _slab_lines(doc, msp, b, floor, scale)
+    _curves(msp, b, floor)
     _plain_lines(msp)
     openings = [s.outline for s in b.slabs.values() if s.story == floor.story and s.opening]
     openings += [h for s in b.slabs.values() if s.story == floor.story for h in s.holes if not _covered(b, s, h)]
@@ -120,7 +130,7 @@ def write_plan(b, floor, grids, box, path: Path, scale: float, dimensions: bool 
         half = (c.depth / 2, c.depth / 2) if c.circular else (max(abs(x - c.x) for x, _ in corners),
                                                               max(abs(y - c.y) for _, y in corners))
         where[c.name] = (c.x, c.y, *half)
-    names = {f.name for f in floor.beams}
+    names = {_whole(f.name) for f in floor.beams}
     for t in msp.query("TEXT"):
         if t.dxf.text in names:
             p = t.dxf.align_point if t.dxf.hasattr("align_point") else t.dxf.insert
@@ -175,6 +185,62 @@ def _covered(b, slab, hole) -> bool:
     return shape.intersection(others).area > 0.99 * shape.area
 
 
+def _whole(name: str) -> str:
+    return name.split(PIECE)[0]
+
+
+def _curves(msp, b, floor) -> None:
+    """The straight pieces sdt drew of a beam curved in plan become its two edges, with one mark outside the bend."""
+    import numpy as np
+    from etabs_api.workflows.framing_plans import beam_end_cuts, column_outline, trimmed_ends
+    from ezdxf.enums import TextEntityAlignment
+    from shapely import LineString, Point, Polygon, union_all
+
+    names = {_whole(f.name) for f in floor.beams if PIECE in f.name}
+    if not names:
+        return
+    cuts = beam_end_cuts(floor)
+    drawn = [f for f in floor.beams if f.width > 0 and trimmed_ends(f, (cuts[f.name][0][0], cuts[f.name][1][0]))]
+    lines = list(msp.query("MLINE"))
+    if len(lines) != len(drawn):
+        raise RuntimeError(f"{floor.story}: {len(lines)} beams on the plan, {len(drawn)} expected")
+    columns = [Point(c.x, c.y).buffer(c.depth / 2) if c.circular else Polygon(column_outline(c))
+               for c in [*floor.columns, *floor.columns_above]]
+    layers = {}
+    for f, line in zip(drawn, lines):
+        if PIECE in f.name:
+            layers[_whole(f.name)] = line.dxf.layer
+            msp.delete_entity(line)
+    marks = {t.dxf.text: t for t in msp.query("TEXT") if PIECE in t.dxf.text}
+    for name in names:
+        f = b.frames[name]
+        middle, half = LineString([p[:2] for p in f.points]), b.sections[f.section].width / 2
+        stop = list(columns)
+        for g in floor.beams:                           # a girder that one of its ends lands on
+            q = LineString([(g.x1, g.y1), (g.x2, g.y2)])
+            if _whole(g.name) != name and any(q.distance(e) < 50.0 < q.project(e) < q.length - 50.0
+                                              for e in (Point(f.i[:2]), Point(f.j[:2]))):
+                stop.append(q.buffer(g.width / 2, cap_style="flat"))
+        if name in layers:
+            for side in (half, -half):
+                edge = middle.offset_curve(side, join_style="mitre").difference(union_all(stop))
+                for part in getattr(edge, "geoms", [edge]):
+                    if part.length > 1.0:
+                        msp.add_lwpolyline(list(part.coords), dxfattribs={"layer": layers[name]})
+        own = sorted((t for n, t in marks.items() if _whole(n) == name), key=lambda t: int(t.dxf.text.split(PIECE)[1]))
+        keep = own[len(own) // 2]
+        for t in own:
+            if t is not keep:
+                msp.delete_entity(t)
+        (x, y), way = (v[:2] for v in f.at(f.length / 2))
+        out = np.array([x, y]) - np.add(f.i, f.j)[:2] / 2
+        normal = np.array([-way[1], way[0]]) * (1 if np.dot([-way[1], way[0]], out) > 0 else -1)
+        turn = math.degrees(math.atan2(way[1], way[0]))
+        turn = turn - 180 if turn > 90.01 else turn + 180 if turn <= -89.99 else turn
+        keep.dxf.text, keep.dxf.rotation = name, turn
+        keep.set_placement(tuple(np.array([x, y]) + normal * (half + 1.3 * keep.dxf.height)), align=TextEntityAlignment.MIDDLE_CENTER)
+
+
 def _plain_lines(msp) -> None:
     """Beams as two lines each in place of a multiline: the importer that makes the sheets leaves multilines
     out without a word, and the beams with them."""
@@ -211,7 +277,7 @@ def _clear_names(msp, floor, walls: set) -> None:
     from shapely import STRtree
     from shapely.affinity import translate
 
-    length = {f.name: math.dist((f.x1, f.y1), (f.x2, f.y2)) for f in floor.beams}
+    length = {_whole(f.name): math.dist((f.x1, f.y1), (f.x2, f.y2)) for f in floor.beams}
     texts = list(msp.query("TEXT"))
     lines, boxes = _segments(msp), {id(t): _box(t) for t in texts}
     tree = STRtree(lines)

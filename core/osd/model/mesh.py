@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from osd.loads.panels import slab_strips
+from osd.model import curve
 from osd.model.building import Building, Frame
 from osd.model.member import Element, axes
 
@@ -63,7 +64,7 @@ def _end_offsets(b: Building, mesh: Mesh, at_node: dict) -> None:
     soffit of the deepest beam at its top."""
     for f in b.frames.values():
         ends = []
-        for end, other in ((f.i, f.j), (f.j, f.i)):
+        for end, other in ((f.i, f.points[1]), (f.j, f.points[-2])):        # a curved beam: along its end piece
             offset = 0.0
             here = at_node[mesh.node(end)]
             if f.kind == "beam":
@@ -74,7 +75,8 @@ def _end_offsets(b: Building, mesh: Mesh, at_node: dict) -> None:
             elif end is f.j:
                 for g in here:
                     if g.kind == "beam":                 # a beam askew to the column counts less (ETABS)
-                        turn = math.degrees(math.atan2(g.j[1] - g.i[1], g.j[0] - g.i[0])) - f.angle
+                        p, q = (g.i, g.points[1]) if math.dist(g.i, end) <= TOL else (g.points[-2], g.j)
+                        turn = math.degrees(math.atan2(q[1] - p[1], q[0] - p[0])) - f.angle
                         askew = math.radians((turn + 45.0) % 90.0 - 45.0)
                         offset = max(offset, b.sections[g.section].depth * (
                             math.cos(askew) ** 2))
@@ -92,12 +94,21 @@ def _on_segment(p, a, b) -> float | None:
     return t if np.linalg.norm(np.subtract(p, a) - d * t / length) <= TOL else None
 
 
+def _place(p, f: Frame) -> float:
+    """Distance along a frame of the point of it closest to ``p``."""
+    best = (math.inf, 0.0)
+    for a, b, s, long in f.pieces:
+        t = min(max(float(np.dot(np.subtract(p, a), np.subtract(b, a))) / long, 0.0), long)
+        best = min(best, (float(np.linalg.norm(np.subtract(p, a) - np.subtract(b, a) * t / long)), s + t))
+    return best[1]
+
+
 def _bare_edge_joints(b: Building, mesh: Mesh) -> None:
     beams = defaultdict(list)
     for f in b.frames.values():
-        if f.kind == "beam" and f.joined and abs(f.i[2] - f.j[2]) < TOL:
-            beams[round(f.i[2])].append(f)
-    lines = {z: (np.array([f.i[:2] for f in fs]), np.array([f.j[:2] for f in fs])) for z, fs in beams.items()}
+        if f.kind == "beam" and f.joined and f.level:
+            beams[round(f.i[2])] += f.pieces
+    lines = {z: (np.array([p[0][:2] for p in ps]), np.array([p[1][:2] for p in ps])) for z, ps in beams.items()}
     there = defaultdict(list)              # joints and crossings so far: no second one within LINE_TOL of them
     for x, y, z in [*mesh.xyz, *(p for ps in _crossings(b).values() for p in ps)]:
         there[round(z)].append((x, y))
@@ -120,7 +131,8 @@ def _bare_edge_joints(b: Building, mesh: Mesh) -> None:
 def build_mesh(b: Building) -> Mesh:
     mesh = Mesh(b)
     for f in b.frames.values():
-        mesh.node(f.i), mesh.node(f.j)
+        for p in f.points:
+            mesh.node(p)
     for p in b.supports:
         mesh.node(p)
     for load in b.point_loads:
@@ -144,24 +156,27 @@ def build_mesh(b: Building) -> Mesh:
     level_xy = {z: np.array([mesh.xyz[n][:2] for n in ns]) for z, ns in by_level.items()}
     crossings = _crossings(b)
     for f in b.frames.values():
-        cuts = {}
-        if not f.joined:
-            for load in b.point_loads:          # its own loads only
-                t = _on_segment(load.point, f.i, f.j)
-                if t is not None:
-                    cuts[mesh.node(load.point)] = t
-        elif abs(f.i[2] - f.j[2]) < TOL:
+        cuts = {mesh.node(p): s for p, _, s, _ in f.pieces[1:]}
+        if not f.joined or f.path and not f.level:          # an arch takes point loads and its own joints only
+            for p, q, s, _ in f.pieces:
+                for load in b.point_loads:
+                    t = _on_segment(load.point, p, q)
+                    if t is not None:
+                        cuts[mesh.node(load.point)] = s + t
+        elif f.level:
             z = round(f.i[2])
-            a, e = np.array(f.i[:2]), np.array(f.j[:2])
-            d = (e - a) / np.linalg.norm(e - a)
-            rel = level_xy[z] - a
-            t = rel @ d
-            off = np.abs(rel[:, 0] * d[1] - rel[:, 1] * d[0])
-            for k in np.nonzero((off <= LINE_TOL) & (t > LINE_TOL) & (t < f.length - LINE_TOL))[0]:
-                cuts[by_level[z][k]] = float(t[k])
+            for p, q, s, long in f.pieces:
+                a, e = np.array(p[:2]), np.array(q[:2])
+                d = (e - a) / np.linalg.norm(e - a)
+                rel = level_xy[z] - a
+                t = rel @ d
+                off = np.abs(rel[:, 0] * d[1] - rel[:, 1] * d[0])
+                for k in np.nonzero((off <= LINE_TOL) & (t > LINE_TOL) & (t < long - LINE_TOL))[0]:
+                    cuts.setdefault(by_level[z][k], s + float(t[k]))
             for p in crossings.get(f.name, ()):
                 n = mesh.node(p)
-                cuts[n] = _on_segment(mesh.xyz[n], f.i, f.j) or math.dist(f.i, mesh.xyz[n])
+                if n not in cuts:
+                    cuts[n] = _place(mesh.xyz[n], f)
         elif abs(f.i[0] - f.j[0]) < TOL and abs(f.i[1] - f.j[1]) < TOL:
             for n in by_plan[round(f.i[0] / 10), round(f.i[1] / 10)]:
                 t = _on_segment(mesh.xyz[n], f.i, f.j)
@@ -185,10 +200,12 @@ def near_misses(b: Building, reach: float = 80.0) -> list[tuple[float, str, str]
     beams = [f for f in b.frames.values() if f.kind == "beam"]
     if not beams:
         return []
-    P = np.array([f.i for f in beams], float)
-    D = np.array([f.j for f in beams], float) - P
+    parts = [(m, piece) for m, f in enumerate(beams) for piece in f.pieces]
+    P = np.array([piece[0] for _, piece in parts], float)
+    D = np.array([piece[1] for _, piece in parts], float) - P
     length = np.linalg.norm(D, axis=1)
     joined = Mesh(b)
+    joints = [{joined.node(p) for p in f.points} for f in beams]
     ends = [(joined.node(f.i), joined.node(f.j)) for f in beams]
     crossings = _crossings(b)
     out = []
@@ -199,9 +216,14 @@ def near_misses(b: Building, reach: float = 80.0) -> list[tuple[float, str, str]
             t = np.clip(((p - P) * D).sum(1) / length, 0.0, length)
             gap = np.linalg.norm(P + (t / length)[:, None] * D - p, axis=1)
             inside = (t > LINE_TOL) & (t < length - LINE_TOL)
-            for k in np.nonzero((gap <= reach) & (gap > np.where(inside, LINE_TOL, TOL)))[0]:
-                if n not in ends[k] and beams[k] is not f:
-                    out.append((round(float(gap[k]), 1), f.name, beams[k].name))
+            close = {}
+            for k in np.nonzero(gap <= reach)[0]:
+                m = parts[k][0]
+                touches = gap[k] <= (LINE_TOL if inside[k] else TOL)
+                close[m] = min(close.get(m, math.inf), 0.0 if touches else float(gap[k]))
+            for m, g in close.items():
+                if g > 0 and n not in joints[m] and beams[m] is not f:
+                    out.append((round(g, 1), f.name, beams[m].name))
     return sorted(set(out))
 
 
@@ -209,12 +231,12 @@ def _crossings(b: Building) -> dict[str, list]:
     """Points where two beams of one level cross between their joints (ETABS joins them)."""
     levels = defaultdict(list)
     for f in b.frames.values():
-        if f.kind == "beam" and f.joined and abs(f.i[2] - f.j[2]) < TOL:
-            levels[round(f.i[2])].append(f)
+        if f.kind == "beam" and f.joined and f.level:
+            levels[round(f.i[2])] += [(f, p, q) for p, q, *_ in f.pieces]
     out = defaultdict(list)
     for beams in levels.values():
-        P = np.array([f.i[:2] for f in beams])
-        D = np.array([f.j[:2] for f in beams]) - P
+        P = np.array([p[:2] for _, p, _ in beams])
+        D = np.array([q[:2] for *_, q in beams]) - P
         length = np.linalg.norm(D, axis=1)
         for m in range(len(beams)):
             cross = D[m, 0] * D[:, 1] - D[m, 1] * D[:, 0]
@@ -225,8 +247,10 @@ def _crossings(b: Building) -> dict[str, list]:
             hit = (np.abs(cross) > 1e-6 * length * length[m]) & (t * length[m] > TOL) & (
                 (1 - t) * length[m] > TOL) & (u * length > TOL) & ((1 - u) * length > TOL)
             for n in np.nonzero(hit)[0]:
+                if beams[m][0] is beams[n][0]:
+                    continue
                 p = P[m] + t[n] * D[m]
-                out[beams[m].name].append((float(p[0]), float(p[1]), beams[m].i[2]))
+                out[beams[m][0].name].append((float(p[0]), float(p[1]), beams[m][1][2]))
     return out
 
 
@@ -236,10 +260,17 @@ def _split(b: Building, mesh: Mesh, f: Frame, cuts) -> None:
     ri, rj = (f.rigid_zone * o for o in mesh.offsets[f.name])
     face_i, face_j = mesh.offsets[f.name]
     points = [(mesh.node(f.i), 0.0), *cuts, (mesh.node(f.j), f.length)]
-    R = axes(f.i, f.j, f.angle)
+    turns = [(s, long, axes(p, q, f.angle)) for p, q, s, long in f.pieces]
+    tangents = curve.tangents(f.points) if f.path else []
     mesh.pieces[f.name] = []
     for k, ((na, sa), (nb, sb)) in enumerate(zip(points, points[1:])):
         L = sb - sa
+        n = max(n for n, (s, *_) in enumerate(turns) if s <= sa + TOL / 100)
+        s, long, R = turns[n]
+        tangent = None
+        if tangents:
+            t0, t1 = tangents[n], tangents[n + 1]
+            tangent = (*(t0 + (t1 - t0) * (x - s) / long for x in (sa, sb)), f.angle)
         # an end offset may reach past the first piece: each piece takes its part
         r1 = min(max(ri - sa, 0.0), 0.95 * L)
         r2 = min(max(rj - (f.length - sb), 0.0), 0.95 * L - r1)
@@ -256,7 +287,7 @@ def _split(b: Building, mesh: Mesh, f: Frame, cuts) -> None:
             section.j * mods.get("J", 1.0), section.i33 * mods.get("I33", 1.0),
             section.i22 * mods.get("I22", 1.0), section.shear_area * mods.get("V2", 1.0),
             section.shear_area * mods.get("V3", 1.0), r1, r2,
-            f.release_i if k == 0 else "", f.release_j if k == len(points) - 2 else "", sa, stations))
+            f.release_i if k == 0 else "", f.release_j if k == len(points) - 2 else "", sa, stations, tangent))
 
 
 def _mesh_walls(b: Building, mesh: Mesh) -> None:

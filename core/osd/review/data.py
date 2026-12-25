@@ -82,6 +82,11 @@ def items(b) -> tuple[list[dict], list]:
                     "fc": m.fc, "E": m.E, "fy": s.fy, "fys": s.fys, "mat": s.material, "angle": f.angle,
                     "mods": f.mods, "rel": [f.release_i, f.release_j], "rz": f.rigid_zone, "card": f.cardinal,
                     "R": np.round(geometry.axes(f.i, f.j, f.angle), 6).tolist(), **({} if f.joined else {"loose": 1})})
+        if f.path:                                     # its joints, the distance of each along it, and the local axes there
+            out[-1]["path"] = [np.round(p, 1).tolist() for p in f.points]
+            out[-1]["ps"] = [round(s, 1) for *_, s, _ in f.pieces] + [round(f.length, 1)]
+            out[-1]["pR"] = [np.round(R, 5).tolist() for R in geometry.turned(f)]
+            out[-1]["curved"] = f.curved
     for w in b.walls.values():
         length = float(np.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]))
         solids.append(geometry.wall(w))

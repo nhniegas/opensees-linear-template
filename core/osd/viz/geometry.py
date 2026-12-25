@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from osd.model.building import Building, Frame
+from osd.model.curve import tangents
 from osd.model.member import axes
 
 ROUND = 20           # sides that stand for a circle
@@ -34,6 +35,19 @@ def _prism(ring: np.ndarray, along: np.ndarray):
     return np.concatenate([ring, ring + along]), np.concatenate([sides, caps]), edges
 
 
+def _sweep(rings: np.ndarray):
+    """A solid through (joints, n, 3) rings, with the lines along it for a section with corners."""
+    m, n = rings.shape[:2]
+    k = np.arange(n)
+    at = np.arange(m - 1)[:, None] * n
+    a, b = (at + k).ravel(), (at + (k + 1) % n).ravel()
+    sides = np.concatenate([np.stack([a, b, b + n], 1), np.stack([a, b + n, a + n], 1)])
+    end = (m - 1) * n
+    caps = np.array([[0, q + 1, q] for q in range(1, n - 1)] + [[end, end + q, end + q + 1] for q in range(1, n - 1)])
+    edges = [np.stack([k + q, (k + 1) % n + q], 1) for q in (0, end)] + ([np.stack([a, a + n], 1)] if n <= 4 else [])
+    return rings.reshape(-1, 3), np.concatenate([sides, caps]), np.concatenate(edges)
+
+
 def section_ring(b: Building, f: Frame) -> np.ndarray:
     """Corners of the section in local (2, 3) about the line of the joints."""
     s = b.sections[f.section]
@@ -47,7 +61,15 @@ def section_ring(b: Building, f: Frame) -> np.ndarray:
     return ring
 
 
+def turned(f: Frame) -> list[np.ndarray]:
+    """The local axes of a member at each of its joints."""
+    return [axes(np.zeros(3), t, f.angle) for t in tangents(f.points)]
+
+
 def member(b: Building, f: Frame) -> Solid:
+    if f.path:
+        ring = section_ring(b, f)
+        return Solid(f.name, f.kind, f.section, *_sweep(np.array([np.array(p) + ring @ R[1:] for p, R in zip(f.points, turned(f))])))
     R = axes(f.i, f.j, f.angle)
     ring = np.array(f.i) + section_ring(b, f) @ R[1:]
     return Solid(f.name, f.kind, f.section, *_prism(ring, np.subtract(f.j, f.i)))
@@ -104,5 +126,9 @@ def plan_ring(b: Building, f: Frame) -> np.ndarray:
     R = axes(f.i, f.j, f.angle)
     if f.kind == "column":
         return np.array(f.i[:2]) + (section_ring(b, f) @ R[1:])[:, :2]
+    if f.path:
+        half = b.sections[f.section].width / 2
+        sides = [np.array(p[:2]) + s * half * R[2, :2] for s in (1, -1) for p, R in list(zip(f.points, turned(f)))[::s]]
+        return np.array(sides)
     a, c, half = np.array(f.i[:2]), np.array(f.j[:2]), R[2, :2] * b.sections[f.section].width / 2
     return np.array([a + half, a - half, c - half, c + half])

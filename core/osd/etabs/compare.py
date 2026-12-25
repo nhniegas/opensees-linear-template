@@ -16,26 +16,47 @@ GLOBAL, MEMBER = 1.0, 3.0               # %
 
 def force_table(a) -> pd.DataFrame:
     """ETABS layout: one row per case, step and station, the station measured along the frame."""
+    from osd.etabs.generate import objects, turned
+
     e = a.mesh.elements
-    frame = np.array([x.frame for x in e])[a.station_index]
-    start = np.array([x.start for x in e])[a.station_index]
-    piece = {k: n for ks in a.mesh.pieces.values() for n, k in enumerate(ks)}
-    part = np.array([piece[k] for k in a.station_index])
+    names, starts, parts, back = [""] * len(e), np.zeros(len(e)), np.zeros(len(e), int), {}
+    ends = np.zeros(len(e))                                # length of the object, where ETABS runs it from J to I
+    for name, f, p, q, start, long, *_ in objects(a.building):
+        own = [k for k in a.mesh.pieces[f.name] if start - 1.0 <= e[k].start < start + long - 1.0]
+        for n, k in enumerate(own):
+            names[k], starts[k], parts[k] = name, e[k].start - start, n
+            if turned(p, q):
+                ends[k], parts[k] = long, len(own) - 1 - n
+            if e[k].tangent is not None:                  # ETABS has the forces along the straight piece
+                back[k] = np.transpose(e[k].to_tangent(), (0, 2, 1))
+    frame, start, part = np.array(names)[a.station_index], starts[a.station_index], parts[a.station_index]
+    first = np.searchsorted(a.station_index, np.arange(len(e) + 1))
+    x, turns = start + a.station_x, ends[a.station_index] > 0
+    x = np.where(turns, ends[a.station_index] - x, x)
+    order = np.concatenate([np.arange(first[k], first[k + 1])[::-1 if ends[k] else 1] for k in range(len(e))])
     out = []
     for c in a.cases:
-        t = pd.DataFrame(c.F, columns=FORCES)
-        t.insert(0, "x", start + a.station_x)
+        F = c.F.copy()
+        for k, turn in back.items():
+            # an absolute (spectrum) result cannot be turned back: those rows are left out
+            F[first[k]:first[k + 1]] = (np.einsum("sij,sj->si", turn, F[first[k]:first[k + 1]]) if c.kind == "LinStatic" else np.nan)
+        if c.kind == "LinStatic":
+            F[np.ix_(turns, [1, 4])] *= -1                 # V2 and M2 of the other end
+        t = pd.DataFrame(F, columns=FORCES)
+        t.insert(0, "x", x)
         t.insert(0, "part", part)
         t.insert(0, "frame", frame)
         t.insert(0, "step", c.step or 0)
         t.insert(0, "case", c.name)
-        out.append(t)
+        out.append(t.iloc[order])
     return pd.concat(out, ignore_index=True)
 
 
 def etabs_table(d) -> pd.DataFrame:
     keep = []
-    for name in ("Element Forces - Beams", "Element Forces - Columns"):
+    for name in ("Element Forces - Beams", "Element Forces - Columns", "Element Forces - Braces"):   # a brace: part of an arch
+        if name not in d or not len(d[name]):
+            continue
         t = d[name].copy()
         t["step"] = pd.to_numeric(t["StepNumber"], errors="coerce").fillna(0).astype(int)
         t = t[t["CaseType"].isin(["LinStatic", "LinRespSpec"])]
@@ -49,13 +70,32 @@ def etabs_table(d) -> pd.DataFrame:
     return pd.concat(keep, ignore_index=True)
 
 
-def member_report(ours: pd.DataFrame, ref: pd.DataFrame, show: int = 12, print=print) -> pd.DataFrame:
+def _at_stations(ours: pd.DataFrame, ref: pd.DataFrame) -> pd.DataFrame:
+    """Our forces at the stations of ETABS, by straight lines, in the members where it has other stations."""
+    by = ["case", "step", "frame", "part"]
+    a, c = (t.groupby(by).size() for t in (ours, ref))
+    both = a.index.intersection(c.index)
+    odd = set(both[(a[both] != c[both]).to_numpy()].get_level_values("frame"))
+    if not odd:
+        return ours
+    out, mine = [ours[~ours["frame"].isin(odd)]], ours[ours["frame"].isin(odd)].groupby(by)
+    for k, t in ref[ref["frame"].isin(odd)].groupby(by):
+        if k in mine.groups:
+            g = mine.get_group(k)
+            out.append(t[[*by, "n", "x"]].assign(**{f: np.interp(t["x"], g["x"], g[f]) for f in FORCES}))
+    return pd.concat(out, ignore_index=True)
+
+
+def member_report(ours: pd.DataFrame, ref: pd.DataFrame, show: int = 12, print=print, member: dict | None = None) -> pd.DataFrame:
     """Per case and force: the largest difference over the largest force of that member and case,
-    for members whose force counts (over 2 % of the largest in the case)."""
+    for members whose force counts (over 2 % of the largest in the case). ``member``: the curved beam that an
+    object of ETABS is a piece of; its pieces count as one member."""
     key = ["case", "step", "frame", "part", "n"]
     for t in (ours, ref):
         t["n"] = t.groupby(["case", "step", "frame", "part"]).cumcount()
+    ours = _at_stations(ours, ref)
     m = ref.merge(ours, on=key, suffixes=("", "_o"), how="left")
+    m["frame"] = m["frame"].replace(member or {})
     lost = m["x_o"].isna().sum()
     off = (m["x"] - m["x_o"]).abs().max()
     print(f"stations: ETABS {len(ref)}, ours {len(ours)}, not matched {lost}, largest station offset {off:.2f} mm")
@@ -141,7 +181,10 @@ def compare_with(a, path, folder, say=print) -> int:
     scale_spectra(a, d)
     g = global_report(a, d)
     say(g.round(3).to_string(index=False))
-    m = member_report(force_table(a), etabs_table(d), print=say)
+    from osd.etabs.generate import objects
+
+    m = member_report(force_table(a), etabs_table(d), print=say,
+                      member={name: f.name for name, f, *_ in objects(a.building) if f.path})
     if a.piers and "Pier Forces" in d:
         pier_report(a, d, print=say)
     g.to_csv(Path(folder) / "compare_global.csv", index=False)

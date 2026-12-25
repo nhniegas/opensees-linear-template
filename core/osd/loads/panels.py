@@ -21,6 +21,7 @@ class Support:
     name: str
     a: tuple[float, float]
     b: tuple[float, float]
+    start: float = 0.0            # distance of ``a`` from the start of the member: the pieces of a curved beam
 
 
 def _simplify(ring) -> list[np.ndarray]:
@@ -129,7 +130,7 @@ def panel_strips(polygon: Polygon, supports: list[Support], one_way: bool = Fals
                 if x1 - x0 < 1e-3:
                     continue
                 w0, w1 = (tl + (th - tl) * (x - lo) / (hi - lo) for x in (x0, x1))
-                f0, f1 = np.dot(p + d * x0 - a, e), np.dot(p + d * x1 - a, e)
+                f0, f1 = sup.start + np.dot(p + d * x0 - a, e), sup.start + np.dot(p + d * x1 - a, e)
                 name = sup.name or sup
                 out.append((name, f0, f1, w0, w1) if f0 < f1 else (name, f1, f0, w1, w0))
     return out
@@ -148,8 +149,8 @@ def slab_strips(building) -> tuple[dict[str, list], list[str]]:
     out, warnings = defaultdict(list), []
     levels = defaultdict(list)
     for f in building.frames.values():
-        if f.kind == "beam" and abs(f.i[2] - f.j[2]) < TOL:
-            levels[round(f.i[2])].append(Support(f.name, f.i[:2], f.j[:2]))
+        if f.kind == "beam" and f.level:
+            levels[round(f.i[2])] += [Support(f.name, p[:2], q[:2], s) for p, q, s, _ in f.pieces]
     for w in building.walls.values():
         levels[round(w.z1)].append(Support("wall:" + w.name, w.a, w.b))
     for slab in building.slabs.values():

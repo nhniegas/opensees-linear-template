@@ -14,7 +14,10 @@ from etabs_api.workflows import design_loop as dl
 from etabs_api.workflows.sections import parse_section
 
 from osd.analysis.run import analyze
+from osd.design.curved import TABLE as CURVED
+from osd.design.curved import curved_table, joint_tables, plain_names
 from osd.design.members import DesignOptions, combinations, connect, pattern_kinds, strength_combinations
+from osd.design.members import design_beams as members_design_beams
 from osd.loop.settings import LoopOptions, loop_settings
 from osd.loop.sizes import build_with, define_section
 from osd.loop.walls import WallTables, label_legs, wall_panels
@@ -133,6 +136,30 @@ class OpenSeesBench(dl.Workbench):
         designs, self.wall_inputs = design_walls(self.connector, self.walls, kinds, self.settings.wall_values,
                                                  self.settings.combos, lambda text: self.show("Wall design", text))
         return designs
+
+    # ---- curved beams: as ``osd design`` does them ----
+    def extract(self) -> None:
+        super().extract()
+        curved = curved_table(self.connector)
+        if curved is not None:
+            self.tables[CURVED] = curved
+
+    def design_beams(self):
+        if CURVED not in self.tables:
+            return super().design_beams()
+        return members_design_beams(self.tables, self.design, lambda text: self.show("Beam design", str(text)), self.load_path())
+
+    def design_columns(self, beams):
+        mine = self.tables
+        self.tables, beams = joint_tables(mine, beams)
+        try:
+            report = super().design_columns(beams)
+        finally:
+            curved, self.tables = self.tables is not mine, mine
+        if not curved:
+            return report
+        self.column_groups = plain_names(self.column_groups)
+        return plain_names(report)
 
     # ---- new sizes ----
     def apply(self, actions: dict, current: dict, grown: set[str]) -> list:

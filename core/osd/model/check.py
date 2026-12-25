@@ -105,6 +105,17 @@ def check_model(b: Building) -> list[tuple[str, str]]:
             under = [g for g in b.frames.values() if g.kind == "column" and mesh.node(g.j) == mesh.node(f.i)]
             if not under and mesh.node(f.i) in beams:
                 out.append(("WARN", f"column {f.name} is planted on a beam (NSCP 208.4.5, vertical type 4: judge it)"))
+    under = {mesh.node(p) for f in b.frames.values() if f.kind == "column" for p in (f.i, f.j)} | walls | held
+    for f in b.frames.values():
+        if f.path:
+            inside = {mesh.elements[k].ni for k in mesh.pieces[f.name][1:]}
+            if inside & under:
+                out.append(("FAIL", f"curved beam {f.name} has a column, wall or support between its ends: make it two beams there"))
+        if f.curved == "plan" and f.mods.get("J", 1.0) < 0.1:
+            out.append(("WARN", f"curved beam {f.name}: torsion stiffness factor {f.mods.get('J', 1.0):g}. Its torsion is needed for "
+                                "equilibrium: do not leave it out (ACI R6.3.1.1)"))
+        if f.curved == "plan" and (f.release_i or f.release_j):
+            out.append(("FAIL", f"curved beam {f.name} turns over about the line of its ends: no released ends"))
     if not held:
         out.append(("FAIL", "the model has no supports"))
     for s in b.stories:

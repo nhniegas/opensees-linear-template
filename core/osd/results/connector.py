@@ -84,7 +84,7 @@ class ModelTables:
             seen: dict[tuple, str] = {}
             for f in self.b.frames.values():
                 if f.kind == kind:
-                    key = tuple(round(c / 10) for c in (*f.i[:2], *f.j[:2]))
+                    key = tuple(round(c / 10) for p in f.points for c in p[:2])
                     self.bay[f.name] = seen.setdefault(key, f"{letter}{len(seen) + 1}")
 
     def story_of(self, z: float) -> str:

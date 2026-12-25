@@ -11,6 +11,8 @@ import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from osd.model import curve
+
 G = 9806.65          # mm/s2, the value ETABS uses for mass from weight
 
 
@@ -88,10 +90,40 @@ class Frame:
     rigid_zone: float = 0.5
     cardinal: int = 10                # 8 = top centre; stiffness is not transformed
     joined: bool = True               # False: joined to others at its two ends only, whatever crosses it
+    path: list[tuple[float, float, float]] = field(default_factory=list)   # the joints of a curve between i and j
+
+    @property
+    def points(self) -> list[tuple[float, float, float]]:
+        return [self.i, *self.path, self.j]
 
     @property
     def length(self) -> float:
-        return math.dist(self.i, self.j)
+        return sum(math.dist(p, q) for p, q in zip(self.points, self.points[1:]))
+
+    @property
+    def pieces(self) -> list[tuple[tuple, tuple, float, float]]:
+        """The straight pieces: (from, to, distance of its start from joint I, length). One unless curved."""
+        out, at = [], 0.0
+        for p, q in zip(self.points, self.points[1:]):
+            out.append((p, q, at, math.dist(p, q)))
+            at += out[-1][3]
+        return out
+
+    def at(self, distance: float) -> tuple:
+        """The point at a distance from joint I and the direction of the member there."""
+        p, q, s, long = next((k for k in reversed(self.pieces) if k[2] <= distance), self.pieces[0])
+        u = tuple((b - a) / long for a, b in zip(p, q))
+        return tuple(a + (distance - s) * c for a, c in zip(p, u)), u
+
+    @property
+    def level(self) -> bool:
+        """Whether the whole member lies at one elevation."""
+        return all(abs(p[2] - self.i[2]) < 1.0 for p in self.points)
+
+    @property
+    def curved(self) -> str:
+        """"plan" (level: it twists under its own load), "elevation" (an arch) or ""."""
+        return "" if not self.path else "plan" if self.level else "elevation"
 
 
 @dataclass
@@ -238,6 +270,66 @@ class Building:
             more.setdefault("release_i", "T M2 M3")
             more.setdefault("release_j", "M2 M3")
         return self._add(Frame(name, "beam", story, (x1, y1, z), (x2, y2, z), section, **more))
+
+    def curved_beam(self, name: str, start, end, story: str, section: str, through=None, radius: float | None = None,
+                    side: str = "left", rise: float | None = None, joints=(), pinned: bool = False, **more) -> Frame:
+        """A beam on a circular arc between two plan points.
+
+        In plan: ``through`` (a plan point on it) or ``radius`` with the ``side`` it bulges to, seen from start
+        to end. In elevation: ``rise``, the height of its crown over the level of the story (negative: it sags).
+        ``joints``: where others frame into it, as plan points on the curve or as shares of its length.
+        ``along`` and ``on_curve`` give its points back, for slab outlines and for the beams that meet it."""
+        (x1, y1), (x2, y2), z = self.point(start), self.point(end), self.level(story)
+        if rise is not None:
+            if through is not None or radius is not None:
+                raise ValueError(f"{name}: a beam is curved in plan (through, radius) or in elevation (rise)")
+            span = math.dist((x1, y1), (x2, y2))
+            crown = curve.third_point((0.0, 0.0), (span, 0.0), rise=float(rise))
+            given = [q if isinstance(q, (int, float)) else self._on_arch((x1, y1), (x2, y2), crown, self.point(q)) for q in joints]
+            flat = curve.arc((0.0, 0.0), crown, (span, 0.0), given)
+            u = ((x2 - x1) / span, (y2 - y1) / span)
+            points = [(x1 + s * u[0], y1 + s * u[1], z + h) for s, h in flat]
+        else:
+            middle = curve.third_point((x1, y1), (x2, y2), None if through is None else self.point(through), radius, side)
+            given = [q if isinstance(q, (int, float)) else self.point(q) for q in joints]
+            points = [(x, y, z) for x, y in curve.arc((x1, y1), middle, (x2, y2), given)]
+        if "mods" not in more:
+            # its torsion holds it up (equilibrium torsion), so GJ stays, cracked as much as its EI: ACI R6.3.1.1
+            mods = dict(self.default_mods["beam"])
+            more["mods"] = {**mods, "J": mods.get("I33", 1.0)} if rise is None else mods
+        more.setdefault("cardinal", 8)
+        if pinned:
+            if rise is None:
+                raise ValueError(f"{name}: a beam curved in plan turns over on pinned ends")
+            more.setdefault("release_i", "M2 M3")
+            more.setdefault("release_j", "M2 M3")
+        return self._add(Frame(name, "beam", story, points[0], points[-1], section, path=points[1:-1], **more))
+
+    @staticmethod
+    def _on_arch(a, b, crown, p) -> tuple[float, float]:
+        """A plan point under an arch as (distance along its span, height)."""
+        span = math.dist(a, b)
+        s = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / span
+        (cx, cy), r = curve.circle((0.0, 0.0), crown, (span, 0.0))
+        return s, cy + math.copysign(math.sqrt(max(r * r - (s - cx) ** 2, 0.0)), crown[1])
+
+    def along(self, name: str, start: float = 0.0, end: float = 1.0) -> list[tuple[float, float]]:
+        """The plan points of a member from one share of its length to another, as a slab outline takes
+        them. ``along("CB1", 1, 0)`` runs backwards."""
+        f = self.frames[name]
+        at = [(s / f.length, p[:2]) for p, _, s, _ in f.pieces] + [(1.0, f.j[:2])]
+        lo, hi = min(start, end), max(start, end)
+        out = [p for s, p in at if lo - 1e-6 <= s <= hi + 1e-6]
+        return out if start <= end else out[::-1]
+
+    def on_curve(self, name: str, share: float) -> tuple[float, float]:
+        """The joint of a curved beam at a share of its length (one of its ``joints``, or an end)."""
+        f = self.frames[name]
+        s, p = min(((s / f.length, p) for s, p in [(s, p) for p, _, s, _ in f.pieces] + [(f.length, f.j)]),
+                   key=lambda q: abs(q[0] - share))
+        if abs(s - share) * f.length > 5.0:
+            raise ValueError(f"{name} has no joint at {share:g} of its length: give joints=[{share:g}] to curved_beam")
+        return p[:2]
 
     def _add(self, frame: Frame) -> Frame:
         if frame.name in self.frames:
