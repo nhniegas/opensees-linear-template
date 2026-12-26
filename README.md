@@ -260,7 +260,8 @@ send it to someone. A building of 2,500 members takes about 12 MB.
 - **The building** in 3D, plan or elevation, coloured by ratio, size, type or mark; stories and kinds of member on and off;
   force diagrams, deflected shapes and modes for any load case or combination.
 - **A member**, on a click: its force diagrams with the values under the pointer and the governing combination; every design
-  check with its NSCP clause and the P-M diagrams; the section and its bars to scale; its model data, loads and share of the slabs.
+  check with its NSCP clause and the P-M diagrams; the section to scale with its bars, hoops, crossties
+  and their 135° hooks, as the column schedule draws them; its model data, loads and share of the slabs.
 - **Tables** below: open items, failing members, drift, irregularity, modes, and every table of the workbook. A row selects its member.
 - **Marks.** Mark a member Checked, For revision or Question, with a note. The browser keeps them; *Save marks to a file* makes
   `review_marks.json`. Put it in `job/`: the next `osd review` shows the marks again, and says where the section or the ratio

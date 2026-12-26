@@ -27,10 +27,10 @@ def _no_number(value):
 
 
 def write_review(path, analysis, design=None, options=None, irregularity=None, drift=None, title: str = "", holds=(),
-                 marks=(), notes=(), log=lambda text: None) -> Path:
-    """Write the page. ``marks``: the engineer's marks of an earlier review (``osd.review.marks``)."""
+                 marks=(), notes=(), log=lambda text: None, inner_ties: str = "hoops") -> Path:
+    """Write the page. ``marks``: the engineer's marks of an earlier review (``osd.review.marks``). ``inner_ties``: as in drawings.yaml."""
     made = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-    path = write_page(path, *payload(analysis, design, options, irregularity, drift, title, holds, marks, notes, paths.VERSION, made))
+    path = write_page(path, *payload(analysis, design, options, irregularity, drift, title, holds, marks, notes, paths.VERSION, made, inner_ties))
     log(f"{path.name}: {path.stat().st_size / 1e6:.1f} MB, opens by itself in a browser")
     return path
 

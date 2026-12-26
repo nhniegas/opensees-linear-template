@@ -89,11 +89,58 @@ def test_design_in_the_page(run, made):
     for name, q in p["design"].items():
         if "column" in q:
             rows = d.columns[d.columns["UniqueName"].astype(str) == name]
-            assert sum(b[2] for b in q["column"]["bars"]) == rows["Longitudinal_Bars"].iloc[0]
+            assert q["column"]["bars"] == rows["Longitudinal_Bars"].iloc[0]
             assert max(v[5] for v in q["pm"]["points"]) == pytest.approx(rows["Flexure_Utilization"].astype(float).max(), abs=1e-3)
         else:
             top, bottom = q["beam"]["bars"]["mid"]
             assert top[0] >= 2 and bottom[0] >= 2          # the first layer is the one at the face
+
+
+def test_ties_hold_the_bars_with_135_degree_hooks(made):
+    from shapely import LineString, Point
+
+    from osd.review.ties import beam_section, column_section
+
+    def lines(section):
+        return [np.array([[float(v) for v in p.split(",")] for p in t[1:].split("L")]) for t in section["ties"]]
+
+    def tails(line):
+        """(length, turn from the leg in degrees) of both ends."""
+        for v in (line, line[::-1]):
+            steps = np.diff(v, axis=0)
+            leg = next(q for q in steps[2:] if np.hypot(*q) > 90 and min(abs(q)) < 0.01 * max(abs(q)))        # the first long run after the bend
+            yield np.hypot(*steps[0]), np.degrees(np.arccos(steps[0] @ leg / np.hypot(*steps[0]) / np.hypot(*leg)))
+
+    def clear(section, dm, ds):
+        """No tie runs through a bar of the first layer."""
+        for b in section["bars"]:
+            for v in lines(section):
+                assert LineString(v).distance(Point(b[:2])) >= ((b[2] if len(b) > 2 else dm) + ds) / 2 - 0.3
+
+    e = 40 + 12 + 12.5
+    ring = lambda n, m, w, d: [(x, y, 1) for i, x in enumerate(np.linspace(e, w - e, n)) for j, y in enumerate(np.linspace(e, d - e, m))
+                               if i in (0, n - 1) or j in (0, m - 1)]
+    for style, count in (("crossties", 2 + 3 + 2), ("hoops", 2 + (2 + 1) + 2)):
+        c = column_section(ring(5, 4, 700, 600), 700, 600, 25, 12, 40, style)
+        assert c["legs"] == [5, 4] and len(c["bars"]) == 14 and len(c["ties"]) == count
+        clear(c, 25, 12)
+    crossties = lines(column_section(ring(5, 4, 700, 600), 700, 600, 25, 12, 40, "crossties"))[2:]
+    for v in crossties:
+        for length, turn in tails(v):
+            assert length == pytest.approx(75, abs=0.2) and turn == pytest.approx(135, abs=0.5)
+
+    b = beam_section(400, 600, 40, 25, 12, 16, 4, 2, [7, 0, 0], [4, 0, 0])
+    assert len(b["bars"]) == 11 + 4 and len(b["ties"]) == 4 and b["loose"] == 0
+    assert all(t == pytest.approx((75, 135), abs=0.5) for v in lines(b)[2:] for t in tails(v))
+    assert beam_section(400, 600, 40, 25, 12, 16, 4, 0, [3], [6])["loose"] == 1
+
+    p = made[0]
+    for name, q in p["design"].items():
+        t = next(t for t in p["items"] if t["name"] == name)
+        for n in [q["column"]["drawn"]] if "column" in q else q["beam"]["drawn"].values():
+            xy = np.array([c[:2] for c in p["sections"][n]["bars"]])
+            assert xy.min() > 40 and (xy.max(axis=0) < np.array([t["w"], t["d"]]) - 40).all()             # round ones too
+            assert "column" not in q or len(xy) == q["column"]["bars"]
 
 
 NODE = """

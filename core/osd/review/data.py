@@ -15,6 +15,7 @@ import pandas as pd
 
 from osd import paths  # noqa: F401 - puts the sdt copy on the path
 from osd.report import facts, tables
+from osd.review.ties import Sections, beam_section, column_section
 from osd.viz import geometry, results, stories
 
 FORCES = ("P", "V2", "V3", "T", "M2", "M3")
@@ -240,7 +241,7 @@ def _bare(table: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def beam_design(design, options) -> dict[str, dict]:
+def beam_design(design, options, sections) -> dict[str, dict]:
     from design.concrete.beams.calculations import _beam_calc_member
 
     out = {}
@@ -256,18 +257,20 @@ def beam_design(design, options) -> dict[str, dict]:
         # layers from the face inwards: sdt numbers them from the top of the beam down, for both faces
         layers = {z: [[_count(r.get(f"n_{z}_L{k}")) for k in order] for r, order in ((top, (1, 2, 3)), (bottom, (3, 2, 1)))]
                   for z in ("left", "mid", "right")}
+        drawn = {z: sections.add(beam_section(*(float(top[k]) for k in ("Width", "Depth", "cc", "dm", "ds")), _num(top.get("dw")),
+                                              _count(top["Stirrup_Legs"]), _count(top.get("n_side_per_face_gov")), *layers[z])) for z in layers}
         out[name] = {
             "tables": _sheets_of(_beam_calc_member(top, bottom, options.smrf)), "status": s["Status"], "ok": int(bool(s["Passes"])),
             "role": s["Type"],
             "checks": [["Flexure", _num(s["Flexure D/C"])], ["Shear", _num(s["Shear D/C"])], ["Deflection", _num(s["Deflection ratio"])]],
-            "beam": {"bars": layers, "dm": _num(top["dm"]), "ds": _num(top["ds"]), "dw": _num(top.get("dw")), "cc": _num(top["cc"]),
+            "beam": {"bars": layers, "drawn": drawn, "dm": _num(top["dm"]), "ds": _num(top["ds"]), "dw": _num(top.get("dw")), "cc": _num(top["cc"]),
                      "side": _count(top.get("n_side_per_face_gov")), "legs": _num(top["Stirrup_Legs"]),
                      "s": [_num(top["Spacing_2H"]), _num(top["Spacing_Mid"])], "ln": _num(top["ClearSpan_Ln"]),
                      "sw": [_num(top.get("SupportWidth_I")), _num(top.get("SupportWidth_J"))]}}
     return out
 
 
-def column_design(design, options) -> tuple[dict[str, dict], list, list[str]]:
+def column_design(design, options, sections, inner_ties="hoops") -> tuple[dict[str, dict], list, list[str]]:
     """Per column its sheet, bars and P-M demands; the interaction curves, one for all columns alike; the combinations."""
     from design.concrete.columns.calculations import _build_column_section, _column_calc_member, _decode_bar_layout
     from design.concrete.columns.interaction import demand_moments, plane_curves, surface_for
@@ -296,6 +299,9 @@ def column_design(design, options) -> tuple[dict[str, dict], list, list[str]]:
                 curve = seen[id(surface)]
         except (ValueError, KeyError, TypeError):
             pass                                            # a layout without a surface: the sheet says why
+        across, cover = _num(r.get("Diameter_mm")), _num(r.get("Cover_mm")) or bars_["cover"]
+        sides = (across, across) if across else (float(r["Width_mm"]), float(r["Depth_mm"]))
+        drawn = sections.add(column_section(layout, *sides, bars_["dmain"], bars_["dties"], cover, inner_ties, bool(across)))
         demand = pd.DataFrame({k: facts.numbers(rows[k]) for k in ("Pu_kN", "Mu2_kNm", "Mu3_kNm", "Flexure_Utilization")})
         points = sorted({(round(p, 1), *(round(m, 1) for m in demand_moments(m2, m3)), number_of[c], e, round(u, 3))
                          for (p, m2, m3, u), c, e in zip(demand.fillna(0.0).itertuples(index=False), rows["Combo"].astype(str), rows["End"])})
@@ -303,8 +309,8 @@ def column_design(design, options) -> tuple[dict[str, dict], list, list[str]]:
             "tables": _sheets_of(_column_calc_member(rows)), "status": s["Status"], "ok": int(bool(s["Passes"])), "role": "Column",
             "checks": [["P-M", _num(s["P-M D/C"])], ["Shear", _num(s["Shear D/C"])], ["Joint shear", _num(s["Joint shear D/C"])]],
             "scwb": _num(s["Column / beam strength"]),
-            "column": {"bars": [[round(x, 1), round(y, 1), n] for x, y, n in layout], "dm": bars_["dmain"], "ds": bars_["dties"],
-                       "cc": _num(r.get("Cover_mm")) or bars_["cover"], "legs": [_num(r.get("Transverse_Legs_X")), _num(r.get("Transverse_Legs_Y"))],
+            "column": {"bars": sum(n for *_, n in layout), "drawn": drawn, "dm": bars_["dmain"], "ds": bars_["dties"],
+                       "cc": cover, "legs": [_num(r.get("Transverse_Legs_X")), _num(r.get("Transverse_Legs_Y"))],
                        "s": _num(r.get("Transverse_Spacing_mm")), "type": str(r.get("Transverse_Type", ""))},
             "pm": {"curve": curve, "points": points}}
     return out, curves, names
@@ -390,7 +396,7 @@ def _story_chart(analysis) -> dict:
 
 # ---- everything ----
 def payload(analysis, design=None, options=None, irregularity=None, drift=None, title: str = "", holds=(), marks=(), notes=(),
-            version: str = "", made: str = "") -> tuple[dict, dict[str, np.ndarray]]:
+            version: str = "", made: str = "", inner_ties: str = "hoops") -> tuple[dict, dict[str, np.ndarray]]:
     """The page's data: (what goes in as JSON, arrays)."""
     from osd.design.members import DesignOptions, connect, strength_combinations
 
@@ -426,9 +432,11 @@ def payload(analysis, design=None, options=None, irregularity=None, drift=None, 
         reduction = (design.tables or {}).get("LIVE LOAD REDUCTION")
         if options.reduce_live and reduction is not None and len(reduction):
             out["llr"] = {str(n): round(float(f), 4) for n, f in zip(reduction["UniqueName"], reduction["Factor on reducible live"]) if f != 1}
-        columns, out["pm"], out["pmcombos"] = column_design(design, options)
+        sections = Sections()
+        columns, out["pm"], out["pmcombos"] = column_design(design, options, sections, inner_ties)
         # a name can be used twice (a slab and a beam): the design tables are of frames and walls only
-        out["design"] = {**beam_design(design, options), **columns, **wall_design(design, things), **steel_member_design(design, b)}
+        out["design"] = {**beam_design(design, options, sections), **columns, **wall_design(design, things), **steel_member_design(design, b)}
+        out["sections"] = sections.all
         for name, r in results.ratios(design).items():
             if name in out["design"]:
                 out["design"][name]["use"] = [_num(r.value), r.check, int(r.failed)]

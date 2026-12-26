@@ -236,13 +236,15 @@ def review(job, a) -> int:
     if a.marks:
         say(marks_text(marks))
         return 0
+    from osd.drawings.draw import load_options
     from osd.review import write_review
     if a.analysis:
         run, code = job.analyse(log=say), 0
     else:
         run, code = _design(job, a)
     path = write_review(job.output / "review" / "review.html", run.analysis, run.design, run.options, run.irregularity, run.drift,
-                        job.project().get("title") or run.analysis.building.title, _held(job, job.project()), marks, run.notes, say)
+                        job.project().get("title") or run.analysis.building.title, _held(job, job.project()), marks, run.notes, say,
+                        load_options(job.yaml("drawings.yaml"))["inner_ties"])
     known = {*run.analysis.building.frames, *run.analysis.building.walls}
     for m in marks:
         if m["member"] not in known:

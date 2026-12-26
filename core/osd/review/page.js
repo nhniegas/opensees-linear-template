@@ -590,6 +590,12 @@ void main() { vC = aC; gl_Position = item(aK).a > 0.0 ? uM * vec4(aP, 1.0) : vec
     return out + q.tables.map(table).join("");
   }
 
+  // ties and bars of a section, in mm from its lower left corner; a tie that lies over another cuts it with a thin gap
+  function bent(cut, ds, dm, x, y, s) {
+    const thick = Math.max(ds, 1.2 / s), line = (p, colour, w) => `<path d="${p}" stroke="${colour}" stroke-width="${w}"/>`;
+    return `<g class="bent" transform="translate(${x} ${y}) scale(${s} ${-s})"><g fill="none" stroke-linejoin="round">${cut.ties.map(p => line(p, "#f4f4f4", thick + 1.6 / s) + line(p, "#2370cd", thick)).join("")}</g><g fill="#191919">${cut.bars.map(b => `<circle cx="${b[0]}" cy="${b[1]}" r="${Math.max(1.3 / s, (b[2] || dm) / 2)}"/>`).join("")}</g></g>`;
+  }
+
   function section(k, wide) {
     const t = items[k], q = design(k), dim = (x1, y1, x2, y2, s, up) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#8a8a8a"/><text class="m" x="${(x1 + x2) / 2 + (up ? -4 : 0)}" y="${(y1 + y2) / 2 + (up ? 0 : 12)}" text-anchor="middle"${up ? ` transform="rotate(-90 ${(x1 + x2) / 2 - 4} ${(y1 + y2) / 2})"` : ""}>${s}</text>`;
     if (!q) return "<p>This member was not designed, so it has no bars yet.</p>";
@@ -605,13 +611,9 @@ void main() { vC = aC; gl_Position = item(aK).a > 0.0 ? uM * vec4(aP, 1.0) : vec
     if (q.beam) {
       const b = q.beam, each = Math.min(180, (wide - 20) / 3), s = Math.min((each - 30) / t.w, 190 / t.d), bw = t.w * s, bh = t.d * s, H = bh + 68;
       const one = (zone, name, stirrup) => {
-        const [top, bottom] = b.bars[zone], c = (b.cc + b.ds / 2) * s, r = Math.max(1.6, b.dm / 2 * s), x0 = 22, y0 = 18, inset = (b.cc + b.ds + b.dm / 2) * s, dots = [];
-        const row = (n, y) => { for (let i = 0; i < n; i++) dots.push(`<circle cx="${x0 + inset + (n > 1 ? i * (bw - 2 * inset) / (n - 1) : (bw - 2 * inset) / 2)}" cy="${y}" r="${r}"/>`); };
-        top.forEach((n, l) => row(n, y0 + inset + l * (b.dm + 25) * s)); bottom.forEach((n, l) => row(n, y0 + bh - inset - l * (b.dm + 25) * s));
-        for (let i = 1; i <= b.side; i++) for (const x of [x0 + inset, x0 + bw - inset]) dots.push(`<circle cx="${x}" cy="${y0 + inset + i * (bh - 2 * inset) / (b.side + 1)}" r="${Math.max(1.3, (b.dw || 12) / 2 * s)}"/>`);
-        const legs = []; for (let i = 1; i < (b.legs || 2) - 1; i++) { const x = x0 + c + i * (bw - 2 * c) / (b.legs - 1); legs.push(`<line x1="${x}" x2="${x}" y1="${y0 + c}" y2="${y0 + bh - c}" stroke="#2370cd" stroke-width="1.4"/>`); }
+        const [top, bottom] = b.bars[zone], x0 = 22, y0 = 18, cut = d.sections[b.drawn[zone]];
         const say = n => n.filter(v => v).join(" + ") || "0";
-        return `<svg width="${each}" height="${H}"><text x="${x0}" y="11" style="font-weight:600">${name}</text><rect x="${x0}" y="${y0}" width="${bw}" height="${bh}" fill="#f4f4f4" stroke="#191919" stroke-width="1.4"/><rect x="${x0 + c}" y="${y0 + c}" width="${bw - 2 * c}" height="${bh - 2 * c}" rx="3" fill="none" stroke="#2370cd" stroke-width="1.4"/>${legs.join("")}<g fill="#191919">${dots.join("")}</g>
+        return `<svg width="${each}" height="${H}"><text x="${x0}" y="11" style="font-weight:600">${name}</text><rect x="${x0}" y="${y0}" width="${bw}" height="${bh}" fill="#f4f4f4" stroke="#191919" stroke-width="1.4"/>${bent(cut, b.ds, b.dm, x0, y0 + bh, s)}
           ${dim(x0, y0 + bh + 4, x0 + bw, y0 + bh + 4, num(t.w, 0))}${dim(x0 - 6, y0, x0 - 6, y0 + bh, num(t.d, 0), true)}<text x="${x0}" y="${y0 + bh + 30}">T ${say(top)}, B ${say(bottom)}</text><text x="${x0}" y="${y0 + bh + 43}">${b.legs} legs @ ${stirrup}</text></svg>`;
       };
       const X = x => 6 + x / t.L * (wide - 12), si = (b.sw[0] || 0) / 2, sj = (b.sw[1] || 0) / 2, z = 2 * t.d, end = t.L - sj, y = 26, h = 34, ticks = [];
@@ -621,19 +623,14 @@ void main() { vC = aC; gl_Position = item(aK).a > 0.0 ? uM * vec4(aP, 1.0) : vec
       return `<h3>Sections, to scale</h3><div class="two" style="gap:6px">${one("left", "Left end", b.s[0])}${one("mid", "Middle", b.s[1])}${one("right", "Right end", b.s[0])}</div>
         <h3>Along the beam</h3><svg width="${wide}" height="96">${["left", "mid", "right"].map(q => line(18, q, 0) + line(y + h + 14, q, 1)).join("")}<rect x="${X(si)}" y="${y}" width="${X(end) - X(si)}" height="${h}" fill="#f4f4f4" stroke="#191919"/>${ticks.join("")}<line x1="${X(si)}" x2="${X(end)}" y1="${y + 6}" y2="${y + 6}" stroke="#191919" stroke-width="2"/><line x1="${X(si)}" x2="${X(end)}" y1="${y + h - 6}" y2="${y + h - 6}" stroke="#191919" stroke-width="2"/>
         <rect x="${X(0)}" y="${y - 6}" width="${X(si) - X(0)}" height="${h + 12}" fill="#d9d9d9"/><rect x="${X(end)}" y="${y - 6}" width="${X(t.L) - X(end)}" height="${h + 12}" fill="#d9d9d9"/><text class="m" x="${wide / 2}" y="92" text-anchor="middle">clear span ${num(b.ln / 1e3, 2)} m</text></svg>
-        ${pairs([["Main bars", `${b.dm} mm, T top and B bottom, from the face inwards`], ["Stirrups", `${b.ds} mm, ${b.legs} legs, @ ${b.s[0]} within 2h of the supports, @ ${b.s[1]} between`], ["Side bars", b.side ? `${b.side} - ${b.dw} mm on each face` : ""], ["Clear cover", `${b.cc} mm`]])}<p class="note">Bars as the design chose them. Splices, cut-offs and hooks are on the drawings.</p>`;
+        ${pairs([["Main bars", `${b.dm} mm, T top and B bottom, from the face inwards`], ["Stirrups", `${b.ds} mm, ${b.legs} legs, @ ${b.s[0]} within 2h of the supports, @ ${b.s[1]} between`], ["Side bars", b.side ? `${b.side} - ${b.dw} mm on each face` : ""], ["Clear cover", `${b.cc} mm`]])}<p class="note">Bars as the design chose them. Hooks are at 135° with tails of 6 bar diameters and at least 75 mm.${Object.values(b.drawn).some(n => d.sections[n].loose) ? " <b>An inner leg has no bar at one of its hooks:</b> it needs a hanger bar there." : ""} Splices and cut-offs are on the drawings.</p>`;
     }
     if (q.column) {
-      const c = q.column, w = t.round ? t.d : t.w, s = Math.min(260, wide - 60) / Math.max(w, t.d), W2 = w * s, H2 = t.d * s, x0 = 34, y0 = 8, in1 = (c.cc + c.ds / 2) * s, X = x => x0 + x * s, Y = y => y0 + H2 - y * s, r = Math.max(2, c.dm / 2 * s), ties = [];
-      const total = c.bars.reduce((a, b) => a + b[2], 0), near = (list, v) => list.reduce((a, b) => Math.abs(b - v) < Math.abs(a - v) ? b : a, list[0]);
-      if (!t.round) for (const [axis, legs, size] of [[0, c.legs[0], w], [1, c.legs[1], t.d]]) {
-        const inner = [...new Set(c.bars.map(b => b[axis]))].filter(v => v > c.cc + 2 * c.ds + c.dm && v < size - c.cc - 2 * c.ds - c.dm).sort((a, b) => a - b), used = new Set();
-        for (let i = 1; inner.length && i < (legs || 2) - 1; i++) used.add(near(inner, i * size / (legs - 1)));
-        for (const v of used) ties.push(axis ? `<line x1="${x0 + in1}" x2="${x0 + W2 - in1}" y1="${Y(v)}" y2="${Y(v)}"/>` : `<line x1="${X(v)}" x2="${X(v)}" y1="${y0 + in1}" y2="${y0 + H2 - in1}"/>`);
-      }
-      return `<h3>Section, to scale</h3><svg width="${W2 + 60}" height="${H2 + 34}">${t.round ? `<circle cx="${x0 + W2 / 2}" cy="${y0 + H2 / 2}" r="${W2 / 2}" fill="#f4f4f4" stroke="#191919" stroke-width="1.4"/><circle cx="${x0 + W2 / 2}" cy="${y0 + H2 / 2}" r="${W2 / 2 - in1}" fill="none" stroke="#2370cd" stroke-width="1.6"/>` : `<rect x="${x0}" y="${y0}" width="${W2}" height="${H2}" fill="#f4f4f4" stroke="#191919" stroke-width="1.4"/><rect x="${x0 + in1}" y="${y0 + in1}" width="${W2 - 2 * in1}" height="${H2 - 2 * in1}" rx="4" fill="none" stroke="#2370cd" stroke-width="1.6"/>`}
-        <g stroke="#2370cd" stroke-width="1.4">${ties.join("")}</g><g fill="#191919">${c.bars.map(b => Array.from({ length: b[2] }, (_, i) => `<circle cx="${X(b[0]) + i * r * 1.9}" cy="${Y(b[1])}" r="${r}"/>`).join("")).join("")}</g>${dim(x0, y0 + H2 + 6, x0 + W2, y0 + H2 + 6, num(w, 0))}${dim(x0 - 8, y0, x0 - 8, y0 + H2, num(t.d, 0), true)}</svg>
-        ${pairs([["Vertical bars", `${total} - ${c.dm} mm`], ["Transverse bars", `${c.ds} mm ${c.type.toLowerCase()} @ ${c.s}`], ["Legs", t.round ? "" : `${c.legs[0]} across the width, ${c.legs[1]} across the depth`], ["Clear cover", `${c.cc} mm`], ["Length", `${num(t.L / 1e3, 2)} m`]])}<p class="note">Section with X to the right and Y up. The places of the inner ties are a sketch: their number is from the design. Lap splices are on the drawings.</p>`;
+      const c = q.column, w = t.round ? t.d : t.w, s = Math.min(340, wide - 60) / Math.max(w, t.d), W2 = w * s, H2 = t.d * s, x0 = 34, y0 = 8, cut = d.sections[c.drawn], hoop = W2 / 2 - (c.cc + c.ds / 2) * s;
+      const short = cut.legs && c.legs[0] && cut.legs.some((n, k) => n < c.legs[k]);
+      return `<h3>Section, to scale</h3><svg width="${W2 + 60}" height="${H2 + 34}">${t.round ? `<circle cx="${x0 + W2 / 2}" cy="${y0 + H2 / 2}" r="${W2 / 2}" fill="#f4f4f4" stroke="#191919" stroke-width="1.4"/><circle cx="${x0 + W2 / 2}" cy="${y0 + H2 / 2}" r="${hoop}" fill="none" stroke="#2370cd" stroke-width="${Math.max(1.2, c.ds * s)}"/>` : `<rect x="${x0}" y="${y0}" width="${W2}" height="${H2}" fill="#f4f4f4" stroke="#191919" stroke-width="1.4"/>`}
+        ${bent(cut, c.ds, c.dm, x0, y0 + H2, s)}${dim(x0, y0 + H2 + 6, x0 + W2, y0 + H2 + 6, num(w, 0))}${dim(x0 - 8, y0, x0 - 8, y0 + H2, num(t.d, 0), true)}</svg>
+        ${pairs([["Vertical bars", `${c.bars} - ${c.dm} mm`], ["Transverse bars", `${c.ds} mm ${c.type.toLowerCase()} @ ${c.s}`], ["Legs", t.round ? "" : `${c.legs[0]} across the width, ${c.legs[1]} across the depth`], ["Clear cover", `${c.cc} mm`], ["Length", `${num(t.L / 1e3, 2)} m`]])}<p class="note">Section with X to the right and Y up. Ties as the column schedule draws them: 135° hooks, tails of 6 bar diameters and at least 75 mm.${short ? ` <b>The design needs ${c.legs[0]} and ${c.legs[1]} legs, the bars have places for ${cut.legs[0]} and ${cut.legs[1]}:</b> more bars, larger ties or a closer spacing are needed.` : ""} Lap splices are on the drawings.</p>`;
     }
     if (q.wall) {
       const g = q.wall, half = g.legs.flatMap(l => [[l[0], l[1], l[4]], [l[2], l[3], l[4]]]), xa = Math.min(...half.map(p => p[0] - p[2] / 2)), xb = Math.max(...half.map(p => p[0] + p[2] / 2)), ya = Math.min(...half.map(p => p[1] - p[2] / 2)), yb = Math.max(...half.map(p => p[1] + p[2] / 2)), s = Math.min((wide - 20) / (xb - xa), 320 / (yb - ya)), X = x => 10 + (x - xa) * s, Y = y => 10 + (yb - y) * s;
