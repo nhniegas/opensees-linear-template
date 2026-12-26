@@ -1,6 +1,7 @@
 """Bars and ties of a section for the review page: hoops with rounded corners, 135 degree hooks round the bars and their tails.
 
-Columns use the tie paths of sdt's column schedule, so the page shows what the drawing shows. Everything is in mm from the lower
+Columns use the tie paths of sdt's column schedule, so the page shows what the drawing shows. Bends have the least inside diameter
+of NSCP Table 425.3.2 (ACI 25.3.2). Everything is in mm from the lower
 left corner of the section. A tie is the centre line of its bar, written as an SVG path; ties come in the order they lie, lowest first.
 """
 from __future__ import annotations
@@ -41,7 +42,7 @@ def column_section(layout, width: float, depth: float, dm: float, ds: float, cov
     if round_:                                                       # sdt counts a round layout from its centre
         sites, ties, legs, (x0, y0) = s._circular_bar_sites(layout), [], None, (width / 2, depth / 2)
     else:
-        sites, (x0, y0) = s._rect_bar_sites(layout, inner_ties), (0.0, 0.0)
+        sites, (x0, y0) = s._rect_bar_sites(layout, inner_ties, s._corner_bar_seat(dm, ds)), (0.0, 0.0)
         corner = min((q for q in sites if q.is_corner), key=lambda q: (q.x, -q.y))
         ties = (s._hoop_tie_bars(0.0, 0.0, width, depth, cover, dm, ds, 1.0, corner.count)
                 + s._crosstie_bars(layout, 0.0, 0.0, 1.0, dm, ds, inner_ties))
@@ -87,7 +88,7 @@ def _rows(top: int, bottom: int, legs: int, left: float, right: float) -> tuple[
 def _beam_section(width, depth, cover, dm, ds, dw, legs, side, top, bottom) -> tuple:
     from design.concrete.columns import schedule as s
 
-    legs, inset, radius = max(legs, 2), cover + ds + dm / 2, (dm + ds) / 2
+    legs, inset, radius, seat = max(legs, 2), cover + ds + dm / 2, s._tie_bend_radius(dm, ds), s._corner_bar_seat(dm, ds)
     at, *first = _rows(top[0], bottom[0], legs, inset, width - inset)
     bars = []
     for layers, xs, edge, inwards in ((top, first[0], depth - inset, -1), (bottom, first[1], inset, 1)):
@@ -96,6 +97,9 @@ def _beam_section(width, depth, cover, dm, ds, dw, legs, side, top, bottom) -> t
                 # a further layer lies behind bars of the first where there are as many
                 own = xs if k == 0 else [xs[i] for i in _pick(n, len(xs))] if 2 <= n <= len(xs) else _rows(n, n, 2, inset, width - inset)[1]
                 bars += [[round(x, 1), round(edge + inwards * k * (dm + 25), 1), dm] for x in own]
+                if k == 0 and n > 1:                                 # the corner bars rest on the bend of the hoop
+                    for b, side_ in ((bars[-n], 1), (bars[-1], -1)):
+                        b[0], b[1] = round(b[0] + side_ * seat, 1), round(b[1] + inwards * seat, 1)
     for i in range(1, side + 1):
         y = inset + i * (depth - 2 * inset) / (side + 1)
         bars += [[round(x, 1), round(y, 1), dw] for x in (cover + ds + dw / 2, width - cover - ds - dw / 2)]
@@ -103,7 +107,7 @@ def _beam_section(width, depth, cover, dm, ds, dw, legs, side, top, bottom) -> t
     loose = 0
     for n, x in enumerate(at[1:-1]):
         # all hooks turn the same way, away from those of the hoop: the tails of neighbours do not cross
-        ends = [s._crosstie_end_points((x, y), 1, (0.0, out), (1.0, 0.0), dm, radius, tail)
+        ends = [s._crosstie_end_points((x, y), 1, (0.0, out), (1.0, 0.0), dm, ds, radius, tail)
                 for y, out in ((inset, -1.0), (depth - inset, 1.0))]
         ties.append(s.TieBar([*reversed(ends[0]), *ends[1]], s.LEVEL_CROSSTIE_Y + n / legs, "CROSSTIES"))
         loose += sum(all(abs(x - q) > 0.5 for q in row) for row in first)

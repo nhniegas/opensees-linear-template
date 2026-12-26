@@ -134,6 +134,11 @@ def test_ties_hold_the_bars_with_135_degree_hooks(made):
     assert all(t == pytest.approx((75, 135), abs=0.5) for v in lines(b)[2:] for t in tails(v))
     assert beam_section(400, 600, 40, 25, 12, 16, 4, 0, [3], [6])["loose"] == 1
 
+    # NSCP Table 425.3.2: 48 mm inside for a 12 mm tie, so 30 from the shaft to the bar; a corner bar rests on the bend
+    first = sorted(q[0] for q in b["bars"] if q[2] == 25 and q[1] > 500)
+    assert first[0] == pytest.approx(64.5 + 3.37, abs=0.1) and min(abs(min(lines(b)[2][:, 0]) + 30 - x) for x in first) < 0.2
+    assert min(q[0] for q in c["bars"]) == pytest.approx(64.5, abs=0.1) and min(np.hypot(*(np.array(q) - (64.5, 64.5))) for q in c["bars"]) == pytest.approx(4.76, abs=0.1)
+
     p = made[0]
     for name, q in p["design"].items():
         t = next(t for t in p["items"] if t["name"] == name)

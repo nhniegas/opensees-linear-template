@@ -61,12 +61,13 @@ def copy(home: Path) -> None:
     names = sources(home)
     for name in names:
         (DEST / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(home / name, DEST / name)
+        data = (home / name).read_bytes()                  # git may have given sdt Windows line ends: the copy keeps LF
+        (DEST / name).write_bytes(data if name.endswith(".png") else data.replace(b"\r\n", b"\n"))
     commit = subprocess.run(["git", "-C", str(home), "rev-parse", "HEAD"], capture_output=True,
                             text=True).stdout.strip()
     (DEST / "MANIFEST.json").write_text(json.dumps(
         {"sdt_version": version(home), "sdt_commit": commit,
-         "files": {n: digest(DEST / n) for n in names}}, indent=1), "utf-8")
+         "files": {n: digest(DEST / n) for n in names}}, indent=1), "utf-8", newline="\n")
     print(f"copied {len(names)} files of sdt {version(home)} ({commit[:7]})")
 
 
