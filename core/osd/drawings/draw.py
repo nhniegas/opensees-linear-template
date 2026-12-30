@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from osd.design.reasons import joint_columns
 from osd.drawings import elevations, plans, plot, schedules, trusses
 from osd.drawings.office import Office, find_office
 from osd.drawings.sheets import CONTENT, Sheet, finish, make_sheet, sheet_problems
@@ -73,8 +74,10 @@ class SubmittalRefused(RuntimeError):
 
 def _short(reason: str) -> str:
     """``FAIL: joint shear above its strength (NSCP ...); ...`` -> ``JOINT SHEAR ABOVE ITS STRENGTH``."""
-    out = []
-    for part in re.sub(r"\([^)]*\)", "", str(reason)).split(";"):
+    text, out = str(reason), []
+    while (outer := re.sub(r"\([^()]*\)", "", text)) != text:       # clauses can have their own: (ACI 18.6.2.1(c))
+        text = outer
+    for part in text.split(";"):
         part = re.sub(r"\bFAIL(ED)?\b\s*[:-]?", "", part)
         part = re.sub(r"^\s*NSCP [\d.]+\s*:", "", part)
         part = re.split(r"[,:]", part.strip(" .:-"))[0].strip()
@@ -95,12 +98,16 @@ def design_issues(design) -> list[Issue]:
                 out.append(Issue("; ".join(dict.fromkeys(_short(s) for s in bad)), str(name), str(rows["Story"].iloc[0])))
     if design.columns is not None:
         bad = design.columns[design.columns["Column_Design_Status"].astype(str) != "PASS"]
+        names = design.columns["UniqueName"].astype(str).unique()
         for name, rows in bad.groupby("UniqueName", sort=False):
-            reasons = dict.fromkeys(q for r in rows["Design_Status_Reason"].astype(str).unique()
-                                    for q in _short(r).split("; "))
+            reasons = {}
+            for end, reason in dict.fromkeys(zip(rows["End"], rows["Design_Status_Reason"].astype(str))):
+                other = "above" if end == "J" else "below"
+                text = joint_columns(reason, names, lambda n: "" if n == str(name) else other)      # the cloud is on its own
+                reasons |= dict.fromkeys(_short(text).split("; "))
             if len(reasons) > 1:
                 reasons.pop("CHECK FAILS", None)
-            out.append(Issue("; ".join(reasons), str(name), str(rows["Story"].iloc[0])))
+            out.append(Issue("; ".join(sorted(reasons)), str(name), str(rows["Story"].iloc[0])))    # one order, so that equal items meet
     steel = getattr(design, "steel", None)
     for name, c in steel.checks.items() if steel is not None else ():
         if not c.passed:
@@ -139,22 +146,19 @@ def _issue(item) -> Issue:
 
 def _held(issue: Issue, holds: list[Issue], raw: list) -> bool:
     """A hold covers a member by its name, and an item of the building by its text. With ``check`` it
-    covers only that failing check of the member."""
+    covers only that failing check: a member that fails two is free when both are held."""
+    checks = []
     for hold, item in zip(holds, raw):
         if not hold.text.strip():
             raise ValueError(f"The HOLD on {hold.member or 'the building'} gives no reason")
         if issue.member:
-            if hold.member != issue.member:
-                continue
-            check = str(item.get("check") or "").upper() if isinstance(item, dict) else ""
-            parts = issue.text.upper().split("; ")
-            if not check or all(check in part for part in parts):
-                return True
+            if hold.member == issue.member:
+                checks.append(str(item.get("check") or "").upper() if isinstance(item, dict) else "")
         elif not hold.member:
             covers = str(item.get("covers") or "") if isinstance(item, dict) else ""
             if covers and covers.upper() in issue.text.upper():
                 return True
-    return False
+    return bool(checks) and all(any(check in part for check in checks) for part in issue.text.upper().split("; "))
 
 
 def _numbered(first: str, n: int) -> str:

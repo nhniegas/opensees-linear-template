@@ -1,6 +1,7 @@
 # Design criteria of this job. NSCP 2015 governs. Values marked HOLD are not confirmed yet.
 seismic:
   ca: 0.44              # HOLD - NSCP Table 208-7
+  #                       soil SE in zone 4: 0.44 Na, not the 0.36 Na of UBC 97 and of ETABS "Per Code"
   cv: 0.768             # HOLD - NSCP Table 208-8
   r: 8.5                # NSCP Table 208-11A, special concrete moment frame
   importance: 1.0       # NSCP Table 208-1

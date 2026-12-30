@@ -264,8 +264,17 @@ def equilibrium(analysis) -> list[tuple[str, str, float, float]]:
     return out
 
 
+def check_coefficients(seismic) -> list[tuple[str, str]]:
+    """Soil SE in zone 4: NSCP Table 208-7 has Ca = 0.44 Na where UBC 97, and with it ETABS "Per Code", has 0.36 Na."""
+    from etabs_api.workflows.ubc97 import nscp_ca_of_typed
+
+    found = nscp_ca_of_typed(seismic.ca, seismic.cv) if seismic is not None else None
+    return [] if found is None else [("FAIL", f"Ca {seismic.ca:g} with Cv {seismic.cv:g} is the value of UBC 97 for soil {found[0]} in zone 4: "
+                                              f"NSCP Table 208-7 has Ca {found[1]:.3f} there")]
+
+
 def check_results(analysis, tolerance: float = 1e-3) -> list[tuple[str, str]]:
-    """Applied loads against reactions in every static case, and the modal mass."""
+    """Applied loads against reactions in every static case, the modal mass, and Ca on soft soil."""
     out = []
     rows = equilibrium(analysis)
     big = max((abs(a) for _, _, a, _ in rows), default=0.0)
@@ -281,4 +290,4 @@ def check_results(analysis, tolerance: float = 1e-3) -> list[tuple[str, str]]:
             out.append(("OK", f"{text}: criteria.yaml has no earthquake, nothing is designed with them"))
         else:
             out.append(("FAIL" if share.min() < MODAL_MASS else "OK", f"{text} (at least 90 %: NSCP 208.5.3.5.2)"))
-    return out
+    return out + check_coefficients(analysis.settings.seismic)

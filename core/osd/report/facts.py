@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from osd import paths  # noqa: F401 - puts the sdt copy on the path
+from osd.design.reasons import joint_columns
 from osd.loads.lateral import cqc, cqc_matrix, nscp_spectrum
 from osd.model.building import G
 from osd.results.story import StoryResults
@@ -354,12 +355,12 @@ def columns(design) -> pd.DataFrame:
 
 
 def _of_joint(reason: str) -> bool:
-    return "joint" in reason.lower() or "418.8" in reason
+    return "joint" in reason.lower() or "418.8" in reason or "418.6.2.1(c)" in reason      # (c): a beam wider than its column
 
 
 def reasons(text) -> list[str]:
-    """``FAIL; FAIL: column shear strength`` as its reasons."""
-    parts = [re.sub(r"^FAIL:?\s*", "", p.strip()) for p in re.split(r";\s*(?=FAIL|WARN)", str(text))]
+    """``FAIL; FAIL: column shear strength`` as its reasons. A joint can have more after one FAIL, each ``NSCP ... (ACI ...): ...``."""
+    parts = [re.sub(r"^FAIL:?\s*", "", p.strip()) for p in re.split(r";\s*(?=FAIL|WARN|NSCP \S+ \(ACI \S+\): )", str(text))]
     return [p for p in dict.fromkeys(parts) if p] or ["fails"]
 
 
@@ -374,9 +375,10 @@ def joints(design) -> pd.DataFrame:
         shear = numbers(rows["Joint_Shear_Utilization"])
         worst = rows.loc[shear.idxmax()] if shear.notna().any() else rows.iloc[0]
         checks = pd.concat([rows["Joint_Shear_Check"], rows["Strong_Column_Check"], rows["Joint_Dimension_Check"]]).astype(str)
+        there = str(worst["Columns_At_Joint"]).split(", ")
+        lower = there[-1]
         bad = list(dict.fromkeys(r for text in checks if not text.startswith(("PASS", "N/A", "nan"))
-                                 for r in reasons(text)))
-        lower = str(worst["Columns_At_Joint"]).split(", ")[-1]
+                                 for r in reasons(joint_columns(text, there, lambda n: "" if n == lower else "above"))))
         out.append([str(name), f"top of {lower}", worst["Columns_At_Joint"], worst["Framing_Beams"], float(shear.max()),
                     float(numbers(rows["Column_Beam_Ratio"]).min()), float(numbers(rows["Required_Ratio"]).max()),
                     SPLIT.join(bad) or "OK", not bad])

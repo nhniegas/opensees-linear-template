@@ -11,6 +11,8 @@ pattern_factor: 0.75
 # The other questions of sdt. The report states each one that leaves a check out.
 check_top_level: true         # strong column, joint shear and Ve at the roof; false: left out; joints: only Ve kept
 check_foundation_level: true  # the same at the columns of the lowest story
+base_moment:                  # empty: Ve with the full Mpr of the column at its footing, as NSCP 418.7.6.1.1 asks. A lower moment is the
+                              #   engineer's judgement: the most that a footing can hold, kN-m, one number or by column {GF-C1: 250}
 earth_cover_stories: []       # levels whose beams get 75 mm cover, e.g. [GF]
 exempt_short_spans: false     # girders with a clear span under 4d without the SMRF rules (NSCP 418.6.2.1(a))
 girder_continuity: false      # support bars matched with the next girder in line

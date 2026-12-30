@@ -349,22 +349,26 @@ def batch(job, a) -> int:
 
 def update(job, a) -> int:
     from osd import jobs
-    p = jobs.plan(job.root)
-    if not a.apply:
-        say(f"This job {p['from']}, template {p['to']}" + (" - this job is frozen" if p["frozen"] else ""))
-        for line in p["log"]:
-            say("  " + line)
-        say(f"{len(p['write'])} template files would be written, {len(p['remove'])} removed. Job files are never touched.")
-        for name in p["edited"]:
-            say(f"  edited in this job: {name}")
-        if not p["frozen"] and (p["write"] or p["remove"]):
-            say("Do it with: osd update --apply")
+    p = jobs.plan(job.root, a.to)
+    say(f"This job is on version {p['from']}" + (" and is frozen" if p["frozen"] else "") + f"; compared with {p['to']}")
+    if p["from"] == p["to"]:
+        say("Nothing to change")
         return 0
-    changes = jobs.update(job.root, a.discard_edits, say, not a.no_results)
+    for line in p["log"]:
+        say("  " + line)
+    if a.apply and p["frozen"]:
+        raise JobError("This job is frozen (osd freeze --off releases it)")
     if not a.no_results:
-        say(f"{len(changes)} results changed by more than 0.5 %" if changes else "No result changed by more than 0.5 %")
+        say("Calculating the job with both versions, on copies")
+        changes = jobs.preview(job.root, p)
+        say(f"{len(changes)} results change by more than 0.5 %" if changes else "No result changes by more than 0.5 %")
         for line in changes:
             say("  " + line)
+    if not a.apply:
+        say("The job was not changed. To take that version: osd update --apply" + (f" --to {a.to}" if a.to else ""))
+        return 0
+    jobs.take(job.root, p)
+    say(f"This job is on version {p['to']} now. The files in output are still those of {p['from']}: osd run makes them again")
     return 0
 
 
@@ -378,13 +382,40 @@ def freeze(job, a) -> int:
 def new_job(job, a) -> int:
     from osd import jobs
     target = jobs.new_job(a.path)
-    say(f"Job made: {target}\nNext: run setup.ps1 there, then fill job\\brief.md and job\\model.py")
+    say(f"Job made: {target}\nIt is fixed to version {jobs.read_lock(target)['version']} of the template."
+        "\nNext: fill job\\brief.md and job\\model.py there")
+    return 0
+
+
+def release(job, a) -> int:
+    from osd import jobs
+    folder, new = jobs.release(restore=a.restore)
+    say(f"Released: {folder}" if new else f"This version is released already: {folder}")
+    say(f"Released versions: {', '.join(jobs.versions(paths.CODE))}")
+    jobs.python_of(paths.CODE, folder)
+    return 0
+
+
+def link(job, a) -> int:
+    from osd import jobs
+    say(f"The job uses version {jobs.link(a.path)} in {paths.CODE}")
+    return 0
+
+
+def archive(job, a) -> int:
+    from osd import jobs
+    why = jobs.stale(job.root)
+    if why and not a.force:
+        say(f"[FAIL] Not archived: {why}. Calculate again (osd run), or osd archive --force")
+        return FAILED
+    path = jobs.archive(job.root)
+    say(f"{path} ({path.stat().st_size / 1e6:.0f} MB)" + (f"\n[WARN] {why}" if why else ""))
     return 0
 
 
 def sync_sdt(job, a) -> int:
     import subprocess
-    script = paths.ROOT / "tools" / "sync_sdt.py"
+    script = paths.CODE / "tools" / "sync_sdt.py"
     if not script.exists():
         raise JobError("sync-sdt is run from the master template")
     return subprocess.call([sys.executable, str(script), "--copy" if a.copy else "--check"])
@@ -424,12 +455,17 @@ def parser() -> argparse.ArgumentParser:
     add("etabs", etabs, "write the same model for ETABS (verification only)",
         (("--analyse",), {**yes, "help": "run it there too and keep the results"}))
     add("compare", compare, "OpenSees against the ETABS run")
-    add("update", update, "what a newer template would change",
-        (("--apply",), {**yes, "help": "take the newer template and list the results that change"}),
-        (("--discard-edits",), {**yes, "help": "replace template files edited in this job"}),
-        (("--no-results",), {**yes, "help": "do not calculate before and after"}))
+    add("update", update, "what a newer version of the template would change in the results",
+        (("--apply",), {**yes, "help": "take that version"}),
+        (("--to",), {"metavar": "VERSION", "help": "another released version than the newest, also an older one"}),
+        (("--no-results",), {**yes, "help": "do not calculate with both versions"}))
     add("freeze", freeze, "keep this version of the template", (("--off",), {**yes, "help": "release it"}))
+    add("archive", archive, "one zip of the job, its results and its template version, for a submittal",
+        (("--force",), {**yes, "help": "also when the results are not up to date"}))
     add("new-job", new_job, "make a job folder (from the master)", (("path",), {}))
+    add("release", release, "keep the committed template as a version for jobs (from the master)",
+        (("--restore",), {"metavar": "COMMIT", "help": "make the version of this commit again (job.lock names it)"}))
+    add("link", link, "point a job at this folder after it was moved (from the master)", (("path",), {}))
     add("sync-sdt", sync_sdt, "compare the design code with sdt (from the master)",
         (("--copy",), {**yes, "help": "copy it again"}))
     return p
@@ -446,7 +482,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     start = time.perf_counter()
     try:
-        from osd.jobs import notice
+        from osd.jobs import notice, verify
+        verify()
         line = notice()
         if line and a.command not in ("update", "freeze"):
             say(line)

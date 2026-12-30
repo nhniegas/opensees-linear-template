@@ -89,7 +89,7 @@ def loop_settings(options: LoopOptions, design: DesignOptions, drift: DriftOptio
         column_bars=dict(design.column_bars), continuous_bars=design.continuous_bars,
         bottom_cover=design.bottom_cover, long_limit=design.long_limit, carrier_depth=design.carrier_depth,
         compatibility_torsion=design.compatibility_torsion, office_bar_spacing=design.office_bar_spacing,
-        check_top_level=design.check_top_level, check_foundation_level=design.check_foundation_level,
+        check_top_level=design.check_top_level, check_foundation_level=design.check_foundation_level, base_moment=design.base_moment,
         beam_earth_cover_stories=tuple(design.earth_cover_stories), exempt_short_spans=design.exempt_short_spans,
         girder_continuity=design.girder_continuity, deflection_flanges=design.deflection_flanges,
         deflection_stages=design.stages(),

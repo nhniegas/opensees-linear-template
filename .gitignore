@@ -1,4 +1,7 @@
 .venv/
+# released versions for the jobs, made by `osd release`; and the packages of older ones
+releases/
+envs/
 __pycache__/
 *.py[cod]
 *.egg-info/

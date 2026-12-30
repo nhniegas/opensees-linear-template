@@ -5,6 +5,7 @@ code values and target ratios are those of sdt.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import pandas as pd
@@ -39,6 +40,7 @@ class DesignOptions:
     # what sdt also asks; as given here nothing is left out
     check_top_level: bool | str = True       # strong column, joint shear and Ve there; "joints": only Ve kept
     check_foundation_level: bool = True      # the same at the columns of the lowest story
+    base_moment: float | dict | None = None  # kN-m that a footing can hold, for Ve: one number, or by column; None: the column's full Mpr
     earth_cover_stories: tuple[str, ...] = ()   # levels whose beams get 75 mm cover
     exempt_short_spans: bool = False         # girders with a clear span under 4d without the SMRF rules
     girder_continuity: bool = False          # support bars matched with the next girder in line
@@ -50,6 +52,12 @@ class DesignOptions:
     def __post_init__(self):
         if self.check_top_level not in (True, False, "joints"):
             raise ValueError(f"check_top_level is true, false or joints, not {self.check_top_level!r}")
+        by_column = isinstance(self.base_moment, dict)
+        if by_column:                       # a column left empty has its full Mpr
+            self.base_moment = {str(name): m for name, m in self.base_moment.items() if m is not None} or None
+        given = [] if self.base_moment is None else self.base_moment.values() if by_column else [self.base_moment]
+        if any(isinstance(m, bool) or not isinstance(m, (int, float)) or not 0 <= m < math.inf for m in given):
+            raise ValueError("base_moment is the moment that a footing can hold in kN-m, 0 or more: one number, or one by column")
         self.stages()
         SteelOptions.read(self.steel)
 
@@ -76,6 +84,11 @@ class DesignOptions:
         if self.smrf and not self.check_foundation_level:
             out.append(("Columns of the lowest story", "Strong column and joint shear not checked; designed for the analysis shear",
                         reference))
+        if self.smrf and self.check_foundation_level and self.base_moment is not None:
+            given = self.base_moment
+            most = ", ".join(f"{m:g} kN-m at {name}" for name, m in given.items()) if isinstance(given, dict) else f"{given:g} kN-m"
+            out.append(("Foot of the columns on footings", f"Moment there for the column shear Ve taken as at most {most}, in place of the "
+                        "full Mpr of the column", "NSCP 418.7.6.1.1 (ACI 18.7.6.1.1)"))
         if self.smrf and self.exempt_short_spans:
             out.append(("Girders with a clear span under 4d", "Designed without the special moment frame rules",
                         "NSCP 418.6.2.1(a) (ACI 18.6.2.1(a))"))
@@ -242,7 +255,12 @@ def design_columns(tables: dict, beams: pd.DataFrame, options: DesignOptions, pr
     given, beams_there = joint_tables(tables, beams)
     out = sdt_columns(given, beams_there, options.smrf, **options.column_bars, progress=progress,
                       continuous_vertical_bars=options.continuous_bars, bottom_story_cover=options.bottom_cover,
-                      check_top_level=options.check_top_level, check_foundation_level=options.check_foundation_level)
+                      check_top_level=options.check_top_level, check_foundation_level=options.check_foundation_level,
+                      base_moment=options.base_moment)
+    if options.smrf and isinstance(options.base_moment, dict):
+        nowhere = set(options.base_moment) - set(out[0].attrs["base_moments"])
+        if nowhere:
+            raise ValueError(f"base_moment: no column {', '.join(sorted(nowhere))} on a support with no beam there")
     if given is tables:
         return out
     return tuple(plain_names(t) for t in out)

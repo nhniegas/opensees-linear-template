@@ -280,6 +280,7 @@ def column_design(design, options, sections, inner_ties="hoops") -> tuple[dict[s
         return out, curves, []
     summary = facts.columns(design).set_index("Column")
     table = _bare(design.columns)
+    given, at_ground = design.columns.attrs.get("base_moments") or {}, set(design.columns.attrs.get("ground_floor_columns") or ())
     names = list(dict.fromkeys(table["Combo"].astype(str)))
     number_of = {n: k for k, n in enumerate(names)}
     bars_ = options.column_bars
@@ -306,7 +307,7 @@ def column_design(design, options, sections, inner_ties="hoops") -> tuple[dict[s
         points = sorted({(round(p, 1), *(round(m, 1) for m in demand_moments(m2, m3)), number_of[c], e, round(u, 3))
                          for (p, m2, m3, u), c, e in zip(demand.fillna(0.0).itertuples(index=False), rows["Combo"].astype(str), rows["End"])})
         out[name] = {
-            "tables": _sheets_of(_column_calc_member(rows)), "status": s["Status"], "ok": int(bool(s["Passes"])), "role": "Column",
+            "tables": _sheets_of(_column_calc_member(rows, given.get(name), name in at_ground)), "status": s["Status"], "ok": int(bool(s["Passes"])), "role": "Column",
             "checks": [["P-M", _num(s["P-M D/C"])], ["Shear", _num(s["Shear D/C"])], ["Joint shear", _num(s["Joint shear D/C"])]],
             "scwb": _num(s["Column / beam strength"]),
             "column": {"bars": sum(n for *_, n in layout), "drawn": drawn, "dm": bars_["dmain"], "ds": bars_["dties"],

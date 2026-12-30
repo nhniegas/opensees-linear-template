@@ -69,7 +69,7 @@ def test_default_file_gives_the_sdt_settings():
 def test_the_loop_designs_with_the_answers_of_the_job():
     """A size chosen by other rules than those of the final design would be wrong."""
     given = {"check_top_level": "joints", "check_foundation_level": False, "exempt_short_spans": True, "girder_continuity": True,
-             "deflection_flanges": True}
+             "deflection_flanges": True, "base_moment": 250.0}
     design = DesignOptions(**given, earth_cover_stories=("GF",), deflection_stages={"months_before_partitions": 3})
     s = loop_settings(read_options(), design, DriftOptions(), ["ULS 1"])
     assert {k: getattr(s, k) for k in given} == given
