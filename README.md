@@ -23,10 +23,33 @@ MiKTeX is needed for calculation PDFs, AutoCAD for DWG and plots, ETABS only to 
 ## Start a job
 
 ```powershell
-.\osd new-job "C:\path\to\2027 PROJECT"      # from this folder: the job gets its own copy of the template
+.\osd new-job "C:\path\to\2027 PROJECT"      # from this folder
 cd "C:\path\to\2027 PROJECT"
-powershell -ExecutionPolicy Bypass -File setup.ps1
+.\osd check
 ```
+
+This folder is the **master**: it holds the code and the Python packages for all jobs. A job folder holds only its own files (about
+50 kB before the results), and its `osd.cmd` runs the template from here.
+
+**Each job is fixed to one released version.** The master keeps every released version in `releases/<version>`, read only, about 5 MB
+each. Work in the master does not reach a job, and a newer release reaches it only when you say so:
+
+| In a job | Does |
+|---|---|
+| `osd update` | calculates the job with its version and with the newest, on copies, and lists the results that change |
+| `osd update --apply` | takes the newest version; `--to 1.11.0` takes that one, also an older one |
+| `osd freeze` | refuses updates, for a job that is issued; `--off` releases it |
+| `osd archive` | one zip with the job, its results and the exact version, for a submittal. Unpacked, it works without the master: run its `setup.ps1` |
+
+| In the master | Does |
+|---|---|
+| `osd release` | keeps the committed template as the version in `VERSION`. New jobs start on the newest release |
+| `osd release --restore <commit>` | makes a lost or damaged version again; `job/job.lock` names its commit |
+| `osd link "<job>"` | points a job at this folder after the folder was moved or renamed |
+| `setup.ps1` | the packages; also those of older versions that jobs may still use |
+
+`osd update` does not touch `job/` (but for `job.lock`) or `output/`: after `--apply` run `osd run` again. A job made before version 1.11.0
+has its own copy of the template and goes on working with it.
 
 | Job file | Holds |
 |---|---|
@@ -42,7 +65,8 @@ powershell -ExecutionPolicy Bypass -File setup.ps1
 A value whose comment says `HOLD` in `criteria.yaml` or `design.yaml` is listed in the report and printed on the sheets
 until the word is taken out.
 
-Company files stay out of this repository. Put their places in `settings.local.yaml` (git ignores it; `new-job` copies it):
+Company files stay out of this repository. Put their places in `settings.local.yaml` in the master (git ignores it). A job may have one of
+its own for what differs:
 
 ```yaml
 drafting_standard: "C:/..."      # sheets, plot styles and AutoCAD tools; without it: plain sheets
@@ -67,12 +91,9 @@ report_template: "C:/....docx"   # without it: a plain report
 | `osd run` | check, design, views, report and check print, in order |
 | `osd batch` | several options side by side, in parallel |
 | `osd etabs`, `osd compare` | the same model in ETABS, and the differences (verification only) |
-| `osd update`, `osd freeze` | take a newer template, or keep this one |
+| `osd update`, `osd freeze`, `osd archive` | the template version of the job, see *Start a job* |
 
 Exit code 0: everything passes. 1: finished, and something does not pass. 2: stopped.
-
-An update never touches `job/` or `output/`. It lists the results that change, and refuses when template files were
-edited in the job.
 
 ## Curved beams
 

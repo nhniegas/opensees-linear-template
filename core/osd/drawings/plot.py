@@ -116,11 +116,11 @@ def python_pdf(dxf: Path, layout: str, pdf: Path) -> None:
 
 def python(jobs: list[tuple[Path, str, Path]], at_once: int = 4) -> None:
     """``jobs``: (dxf, layout, pdf), one Python process each: text drawn as outlines is slow in one."""
-    from osd.paths import ROOT
+    from osd.paths import CODE
 
     def one(job):
         run = subprocess.run([sys.executable, "-m", "osd.drawings.plot", *map(str, job)], check=False,
-                             capture_output=True, text=True, errors="replace", timeout=900, cwd=ROOT / "core")
+                             capture_output=True, text=True, errors="replace", timeout=900, cwd=CODE / "core")
         if run.returncode or not job[2].is_file():
             raise RuntimeError(f"{job[2].name} was not plotted: {run.stderr[-600:]}")
 

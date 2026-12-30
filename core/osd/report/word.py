@@ -33,11 +33,7 @@ def find_template(given: Path | str | None = None) -> Path | None:
     """The company's Word template, if this PC has one."""
     if given is None:
         given = os.environ.get("OSD_REPORT_TEMPLATE")
-    local = paths.ROOT / "settings.local.yaml"
-    if not given and local.exists():
-        import yaml
-
-        given = (yaml.safe_load(local.read_text("utf-8")) or {}).get("report_template")
+    given = given or paths.local_settings().get("report_template")
     if not given:
         return None
     path = Path(given)

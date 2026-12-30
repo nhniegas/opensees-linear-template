@@ -14,7 +14,6 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-LOCAL_SETTINGS = "settings.local.yaml"
 CONSOLE = Path(r"C:\Program Files\Autodesk\AutoCAD 2022\accoreconsole.exe")    # the one the tools run
 
 
@@ -44,14 +43,8 @@ class Office:
 
 def find_office(title_block: str = "", folder: Path | None = None) -> Office:
     """The drafting standard and title block of this PC. A path that is given but missing is an error."""
-    local = {}
-    if folder is None:
-        from osd.paths import ROOT
-        folder = ROOT
-    file = Path(folder) / LOCAL_SETTINGS
-    if file.is_file():
-        import yaml
-        local = yaml.safe_load(file.read_text("utf-8")) or {}
+    from osd.paths import local_settings
+    local = local_settings(*([Path(folder)] if folder else []))
 
     def path(what: str, *values) -> Path | None:
         value = next((str(v).strip() for v in values if v and str(v).strip()), "")
