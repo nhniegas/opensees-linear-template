@@ -1,7 +1,10 @@
 """The report, the workbook and the calculation PDFs of the benchmark t34, without a company template."""
+import math
 import shutil
 import sys
+from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 from docx import Document
 from openpyxl import load_workbook
@@ -72,6 +75,8 @@ def test_report(run, picture, tmp_path, monkeypatch):
     for part in word.PART.values():
         assert part in text
     assert "does not comply with NSCP 2015" in text and "column shear strength" in text
+    fails = [x for x in facts.attention(facts.beams(d), facts.columns(d), facts.joints(d), i, r, design=d) if x.status == "FAIL"]
+    assert len(fails) > 4 and f"; and {len(fails) - 4} more in the table of checks that fail" in text      # the conclusion names four
     assert "Client: to confirm" in text and "Client: not given" in text and "Wind speed" in text
     assert "OpenSees" in text and "NSCP Table 208-9" in text and facts.opensees_version() in text
     assert "UBC 97 Table" not in text and "nan" not in text.split()
@@ -98,6 +103,32 @@ def test_hand_checks_agree_with_the_design(run, tmp_path, monkeypatch):
                     assert float(value) == pytest.approx(float(program.replace(",", "")), rel=0.01, abs=0.011), hand
                     checked += 1
     assert checked >= 10
+
+
+def test_the_joint_by_hand_takes_the_column_that_governs():
+    """The size and the f'c of one column, not the size of one with the f'c of the column below."""
+    columns = pd.DataFrame({"UniqueName": ["2F-C1", "3F-C1"], "f'c_MPa": [35.0, 28.0]})
+    strength, rows = 0.85 * 1.2 * math.sqrt(28.0) * 250000 / 1e3, []
+    joints = pd.DataFrame([{"Columns_At_Joint": "3F-C1, 2F-C1", "Joint_Sized_By": "3F-C1", "Beam_Tension_Force_kN": 1500.0,
+                            "Capacity_Based_Column_Shear_kN": 300.0, "Joint_Shear_Demand_kN": 1200.0, "Joint_Area_mm2": 250000.0,
+                            "Nominal_Joint_Shear_Coefficient": 1.2, "phi_Vn_kN": strength, "Joint_Shear_Utilization": 1200.0 / strength}])
+    word._hand_joint(SimpleNamespace(table=lambda head, body, *a, **k: rows.extend(body)),
+                     SimpleNamespace(design=SimpleNamespace(joints=joints, columns=columns)))
+    assert next(r[1] for r in rows if r[0] == "Strength").endswith(f"= {strength:,.1f} kN, with the size of 3F-C1")
+
+
+def test_the_same_fault_of_many_joints_is_one_open_point():
+    """The columns above (500) size the joints of two lines: one point for each fault, not one for each column."""
+    side = "NSCP 418.8.2.3 (ACI 18.8.2.3): column side 500 mm of column RD-C{} < 20 x 28 mm beam bar"
+    rows = [{"Joint_Point": n, "Joint_Shear_Utilization": 1.6, "Columns_At_Joint": f"RD-C{n}, 3F-C{n}", "Framing_Beams": "", "Column_Beam_Ratio": 2.0,
+             "Required_Ratio": 1.2, "Strong_Column_Check": "PASS", "Joint_Dimension_Check": f"FAIL: {side.format(n)}",
+             "Joint_Shear_Check": f"FAIL: joint shear above its strength with the size of column RD-C{n} (NSCP 418.8.4; ACI 18.8.4); {side.format(n)}"}
+            for n in (1, 2)]
+    table = facts.joints(SimpleNamespace(joints=pd.DataFrame(rows)))
+    assert [(a.where, a.detail) for a in facts.attention(None, None, table)] == [
+        ("top of 3F-C1, top of 3F-C2", "joint shear above its strength with the size of the column above (NSCP 418.8.4; ACI 18.8.4)"),
+        ("top of 3F-C1, top of 3F-C2", side.format("").replace("column RD-C", "the column above"))]
+    assert facts.reasons("FAIL; FAIL: column shear strength") == ["column shear strength"] and facts.reasons("FAIL") == ["fails"]
 
 
 def test_analysis_alone(run, tmp_path, monkeypatch):

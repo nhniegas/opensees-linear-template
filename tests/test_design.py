@@ -2,6 +2,7 @@
 import sys
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 BENCH = Path(__file__).resolve().parent.parent / "benchmarks"
@@ -102,7 +103,45 @@ def test_beam_options_reach_sdt(run):
 
 
 @pytest.mark.parametrize("wrong", [{"check_top_level": "joint"}, {"deflection_stages": {"months": 3}},
-                                   {"deflection_stages": {"dead_share_before": 80}}])
+                                   {"deflection_stages": {"dead_share_before": 80}}, {"base_moment": -1.0}, {"base_moment": "250 kN-m"},
+                                   {"base_moment": True}, {"base_moment": {"GF-C1A": float("inf")}}])
 def test_a_wrong_answer_is_refused(wrong):
     with pytest.raises(ValueError):
         DesignOptions(**wrong)
+
+
+def test_the_first_story_columns_take_their_own_mpr_at_the_ground_floor(run):
+    """ACI 318M-14 R18.7.6.1.1: the beams limit the end moment above the ground floor only. Not half of the tie beams' Mpr there."""
+    a, design = run
+    levels = [s.name for s in a.building.stories]
+    columns = design.columns
+    number = lambda k: pd.to_numeric(columns[k], errors="coerce").groupby([columns["Story"], columns["UniqueName"]]).max()
+    ve, bottom, top, lu = (number(k) for k in ("Probable_Ve_kN", "Mpr_Bottom_kNm", "Mpr_Top_kNm", "Ve_Clear_Height_mm"))
+    first, second = levels[1], levels[2]
+    assert columns.attrs["ground_floor_columns"] == sorted(ve[first].index)           # every one of the first story, no other
+    assert bottom[first].min() > 3 * top[levels[0]].max()                                   # the short column below keeps half of the tie beams
+    assert ve[first].to_numpy() == pytest.approx(((bottom[first] + top[first]) / lu[first] * 1e3).to_numpy(), rel=0.02)
+    # by hand: 600 x 600 interior column, own 1,046 and half of the girders 493 over 4.0 m; it was 186 kN
+    assert ve[first]["2-C1A"] == pytest.approx((1046 + 493.4) / 4.0, abs=1) and ve[second]["3-C1A"] == pytest.approx(329, abs=1)
+
+
+def test_the_moment_given_at_the_footings(run):
+    """NSCP 418.7.6.1.1: Ve from the moments at both ends; at a footing the full Mpr, or no more than the engineer gives."""
+    a, design = run
+    lowest = a.building.stories[0].name
+
+    def shear(moment):
+        options = DesignOptions(base_moment=moment)
+        columns, _, joints = design_columns(design.tables, design.beams, options)
+        assert len(joints) == len(design.joints)                # the joints at the ground floor stay checked
+        ve = pd.to_numeric(columns["Probable_Ve_kN"], errors="coerce")
+        return ve.groupby([columns["Story"], columns["UniqueName"]]).max(), options.choices()
+
+    (full, plain), (pin, told), (one, _) = shear(None), shear(0), shear({"GF-C1A": 0.0, "GF-C2A": None})
+    at_base = full.index.get_level_values(0) == lowest
+    assert (pin[at_base] < full[at_base]).all() and pin[~at_base].equals(full[~at_base])       # every column on a footing, no other
+    here = (lowest, "GF-C1A")
+    assert one[here] == pytest.approx(pin[here]) and one.drop(here).equals(full.drop(here))
+    assert [c[0] for c in told if c not in plain] == ["Foot of the columns on footings"] and "at most 0 kN-m" in told[0][1]
+    with pytest.raises(ValueError, match="no column 2F-C1A"):
+        shear({"2F-C1A": 100.0})

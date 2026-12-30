@@ -140,6 +140,7 @@ def _joint_member(name: str, rows: pd.DataFrame, summary: pd.Series):
             [Tex("Beam bar force at $1.25 f_y$ (kN)"), number(v["Beam_Tension_Force_kN"])],
             ["Column shear at beam yielding (kN)", number(v["Capacity_Based_Column_Shear_kN"])],
             [Tex("$V_j$ (kN)"), number(v["Joint_Shear_Demand_kN"])],
+            ["Column with the least strength", v["Joint_Sized_By"] if isinstance(v["Joint_Sized_By"], str) else "--"],
             [Tex("$A_j$ (mm$^2$)"), number(v["Joint_Area_mm2"], 0)], ["Confined faces", number(v["Joint_Confined_Faces"], 0)],
             [Tex(r"Coefficient of $\lambda\sqrt{f'_c}A_j$"), number(v["Nominal_Joint_Shear_Coefficient"])],
             [Tex(r"$\phi V_n$ (kN)"), number(v["phi_Vn_kN"])], [Tex(r"$V_j/\phi V_n$"), number(v["Joint_Shear_Utilization"])],

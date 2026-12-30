@@ -238,7 +238,8 @@ def _summary(r: Report, c: _Content) -> None:
     open_items = "Part G lists everything that is still open."
     if c.failing:
         kinds = "; ".join(f"{t.what.lower() if not t.what.startswith('P-') else t.what}: {t.detail}" for t in c.failing[:4])
-        r.text(f"**The structure as modelled does not comply with NSCP 2015.** What fails: {kinds}. The members and joints named above "
+        more = f"; and {len(c.failing) - 4} more in the table of checks that fail" if len(c.failing) > 4 else ""
+        r.text(f"**The structure as modelled does not comply with NSCP 2015.** What fails: {kinds}{more}. The members and joints named above "
                f"are on HOLD until the sizes, bars or layout are changed and the analysis and design are run again. {open_items}")
     elif c.design is None:
         r.text(f"The analysis is complete. No members were designed, so nothing is concluded on strength. {open_items}")
@@ -322,6 +323,10 @@ def _basis(r: Report, c: _Content, views) -> None:
     if limit:
         rows.insert(4, ["Seismic story drift", f"0.7 R times the elastic drift, not over {limit:.3f} h", "NSCP 208.6.4, 208.6.5"])
         rows.insert(5, ["Wind story drift", f"h / {c.drift.wind_denominator:.0f}", "Project limit; NSCP 207 sets none"])
+    at_ground = c.concrete and _raw(c, "columns").attrs.get("ground_floor_columns")
+    if at_ground:
+        rows.insert(1, ["Shear of the first story columns", f"Ve with the column's own Mpr at the ground floor ({len(at_ground)} columns), not limited by the "
+                        "tie beams", "NSCP 418.7.6.1.1 (ACI 18.7.6.1.1, R18.7.6.1.1)"])
     if len(c.steel):
         o = c.design.steel.options
         rows += [["Strength of steel members", "Demand / design strength not over 1.0 (LRFD)", "NSCP Chapter 5; cold-formed: its Part 3"],
@@ -747,8 +752,8 @@ def _hand_joint(r: Report, c: _Content) -> None:
     q = j.loc[shear.idxmax()]
     v = {k: facts.number(q[k]) for k in ("Beam_Tension_Force_kN", "Capacity_Based_Column_Shear_kN", "Joint_Shear_Demand_kN", "Joint_Area_mm2",
                                          "Nominal_Joint_Shear_Coefficient", "phi_Vn_kN", "Joint_Shear_Utilization")}
-    lower = str(q["Columns_At_Joint"]).split(", ")[-1]
-    rows_c = c.design.columns[c.design.columns["UniqueName"].astype(str) == lower] if len(_raw(c, "columns")) else pd.DataFrame()
+    lower, sized_by = str(q["Columns_At_Joint"]).split(", ")[-1], str(q["Joint_Sized_By"])    # the column with the least strength
+    rows_c = c.design.columns[c.design.columns["UniqueName"].astype(str) == sized_by] if len(_raw(c, "columns")) else pd.DataFrame()
     if rows_c.empty or any(x != x for x in v.values()):
         return
     fc = facts.number(rows_c["f'c_MPa"].iloc[0])
@@ -757,8 +762,8 @@ def _hand_joint(r: Report, c: _Content) -> None:
     _checks(r, f"Joint at the top of {lower} by hand", [
         ["Joint shear", f"Vj = T - Vcol = {v['Beam_Tension_Force_kN']:,.1f} - {v['Capacity_Based_Column_Shear_kN']:,.1f} = {vj:,.1f} kN",
          _n(v["Joint_Shear_Demand_kN"]), "NSCP 418.8.2 (ACI 18.8.2)"],
-        ["Strength", f"phi Vn = 0.85 x {v['Nominal_Joint_Shear_Coefficient']:.1f} x sqrt({fc:.2f}) x {v['Joint_Area_mm2']:,.0f} = {vn:,.1f} kN",
-         _n(v["phi_Vn_kN"]), "NSCP 418.8.4, 421.2.4.3 (ACI 18.8.4, 21.2.4.3)"],
+        ["Strength", f"phi Vn = 0.85 x {v['Nominal_Joint_Shear_Coefficient']:.1f} x sqrt({fc:.2f}) x {v['Joint_Area_mm2']:,.0f} = {vn:,.1f} kN"
+         + (f", with the size of {sized_by}" if sized_by != lower else ""), _n(v["phi_Vn_kN"]), "NSCP 418.8.4, 421.2.4.3 (ACI 18.8.4, 21.2.4.3)"],
         ["Ratio", f"{vj:,.1f} / {vn:,.1f} = {vj / vn:.2f}", _n(v["Joint_Shear_Utilization"], 2), ""]])
 
 

@@ -120,6 +120,49 @@ def test_reason_is_short(designed):
     assert [(i.member, i.text) for i in issues] == [("2-C2A", "JOINT SHEAR ABOVE ITS STRENGTH")]
 
 
+def test_every_reason_of_a_joint_is_on_the_sheet():
+    """One joint can fail for its size and for its shear: the first must not hide the second."""
+    from osd.drawings.draw import _short
+
+    text = ("FAIL: joint shear above its strength with the size of column 3-C2A (NSCP 418.8.4; ACI 18.8.4); NSCP 418.8.2.3 (ACI 18.8.2.3): "
+            "column side 400 mm of column 3-C2A < 20 x 25 mm beam bar; NSCP 418.6.2.1(c) (ACI 18.6.2.1(c)): beam 900 mm wider than "
+            "column 2-C2A allows, c2 + 2 min(c2, 0.75 c1) = 800 mm")
+    assert _short(text).split("; ") == [
+        "JOINT SHEAR ABOVE ITS STRENGTH WITH THE SIZE OF COLUMN 3-C2A", "COLUMN SIDE 400 MM OF COLUMN 3-C2A < 20 X 25 MM BEAM BAR",
+        "BEAM 900 MM WIDER THAN COLUMN 2-C2A ALLOWS"]
+
+
+def test_a_hold_on_one_check_leaves_the_others_open():
+    from osd.drawings.draw import Issue, _held
+
+    item = Issue("COLUMN SIDE 500 MM < 20 X 28 MM BEAM BAR; JOINT SHEAR ABOVE ITS STRENGTH", "RD-C2")
+
+    def held(*checks, member="RD-C2"):
+        return _held(item, [Issue("bars to 25 mm", member)] * len(checks), [{"member": member, "check": c} for c in checks])
+
+    assert [held("column side"), held("joint shear"), held("column side", "joint shear"), held(""), held("", member="RD-C3"), held()] == [
+        False, False, True, True, False, False]
+
+
+def test_a_joint_says_which_column_counts():
+    """The joint of 3-C2 (600) and RD-C2 (500) has the size of RD-C2: the item of 3-C2 says "above", that of RD-C2 nothing.
+    The columns of line C4 fail in the same way, so the list has one item for both lines."""
+    joint = "FAIL: joint shear above its strength{} (NSCP 418.8.4; ACI 18.8.4); NSCP 418.8.2.3 (ACI 18.8.2.3): column side 500 mm{} < 20 x 28 mm beam bar"
+    size = lambda name: joint.format(f" with the size of column {name}", f" of column {name}")
+    rows = [("3-C2", "3F", "J", size("RD-C2")), ("RD-C2", "RD", "I", size("RD-C2")), ("RD-C2", "RD", "J", joint.format("", "")),
+            ("3-C4", "3F", "J", size("RD-C4")), ("RD-C4", "RD", "I", size("RD-C4")),
+            ("C2", "2F", "I", size("C2B")), ("C2B", "GF", "J", size("C2B")),           # one name begins like the other
+            *((n, "4F", e, "FAIL: NSCP 418.6.2.1(c) (ACI 18.6.2.1(c)): beam 900 mm wider than column 4-C2 allows, c2 = 400 mm")
+              for n, e in (("4-C2", "J"), ("5-C2", "I")))]
+    columns = pd.DataFrame(rows, columns=["UniqueName", "Story", "End", "Design_Status_Reason"]).assign(Column_Design_Status="FAIL")
+    own = "COLUMN SIDE 500 MM < 20 X 28 MM BEAM BAR; JOINT SHEAR ABOVE ITS STRENGTH"
+    other = "COLUMN SIDE 500 MM OF THE COLUMN {0} < 20 X 28 MM BEAM BAR; JOINT SHEAR ABOVE ITS STRENGTH WITH THE SIZE OF THE COLUMN {0}"
+    assert [(i.member, i.text) for i in design_issues(SimpleNamespace(beams=None, columns=columns))] == [
+        ("3-C2", other.format("ABOVE")), ("RD-C2", own), ("3-C4", other.format("ABOVE")), ("RD-C4", own),
+        ("C2", other.format("BELOW")), ("C2B", own),
+        ("4-C2", "BEAM 900 MM WIDER THAN THE COLUMN ALLOWS"), ("5-C2", "BEAM 900 MM WIDER THAN THE COLUMN BELOW ALLOWS")]
+
+
 def test_beam_schedule_pages(designed, tmp_path):
     rows = pd.concat([designed[1].beams.assign(UniqueName=designed[1].beams["UniqueName"] + f"X{n}") for n in range(9)])
     pages = schedules.beam_pages(rows, tmp_path, sheets.CONTENT)

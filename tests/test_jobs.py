@@ -89,6 +89,16 @@ def test_criteria_refuse_what_they_do_not_know():
     assert c.settings.wind.speed_mph == pytest.approx(150.0) and c.rho is None
 
 
+def test_the_ca_of_ubc_on_soft_soil_is_refused():
+    """NSCP Table 208-7 has 0.44 Na for soil SE in zone 4; UBC 97 and ETABS "Per Code" have 0.36 Na."""
+    from osd.loads.lateral import Seismic
+    from osd.model.check import check_coefficients
+
+    told = [check_coefficients(Seismic(ca=ca, cv=cv, r=8.5)) for ca, cv in ((0.36, 0.96), (0.44, 0.96), (0.44, 0.768))]
+    assert [len(t) for t in told] == [1, 0, 0] and told[0][0][0] == "FAIL" and "Ca 0.440" in told[0][0][1]
+    assert check_coefficients(None) == []
+
+
 def test_starter_job():
     job = Job()
     run = job.analyse(log=lambda text: None)

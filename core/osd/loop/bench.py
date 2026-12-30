@@ -171,6 +171,7 @@ class OpenSeesBench(dl.Workbench):
             self.no_capacity_shear = self.foundation_columns | set(report.attrs.get("top_columns", []))
             self.clear_heights = dict(report.attrs.get("clear_heights", {}))
             self.beam_moment_limits = dict(report.attrs.get("beam_moment_limits", {}))
+            self.joint_ratios = dict(report.attrs.get("joint_ratios", {}))
             return report
         mine = self.tables
         self.tables, beams = joint_tables(mine, beams)
